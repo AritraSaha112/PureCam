@@ -24,7 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,8 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,15 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -73,44 +68,38 @@ import kotlin.math.hypot
 
 private val SideButton = 56.dp
 
-/** Sliding mode picker: the selected mode always sits in the centre. */
+/** All modes are always visible; the selected one is amber. */
 @Composable
-fun ModeCarousel(engine: CameraEngine, onSelect: (Mode) -> Unit) {
+fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
     val ui = engine.ui
     val selected = ui.mode
-    val centers = remember { mutableStateMapOf<Mode, Float>() }
-    var width by remember { mutableIntStateOf(0) }
-    val target = width / 2f - (centers[selected] ?: (width / 2f))
-    val offset = animateFloatAsState(target, tween(220), label = "carousel")
     // While frames are being taken the row says so instead; it keeps its place either way
     val holdStill = ui.capturing && !ui.processing && ui.clean && !ui.mode.video
     val hidden = ui.recording || holdStill
-    Box(Modifier.fillMaxWidth().heightIn(min = Touch).onSizeChanged { width = it.width }.clipToBounds()) {
+    val style = LabelStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 6f), letterSpacing = 1.sp)
+    Box(Modifier.fillMaxWidth().heightIn(min = Touch), contentAlignment = Alignment.Center) {
         Row(
-            Modifier
-                .align(Alignment.CenterStart)
-                .wrapContentWidth(Alignment.Start, unbounded = true)
-                .graphicsLayer { translationX = offset.value; alpha = if (hidden) 0f else 1f },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).graphicsLayer { alpha = if (hidden) 0f else 1f },
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Mode.entries.forEach { m ->
                 val sel = m == selected
-                val color by animateColorAsState(if (sel) Amber else Color.White.copy(alpha = 0.75f), tween(200), label = "modeColor")
+                val color by animateColorAsState(if (sel) Amber else Color.White, tween(200), label = "modeColor")
                 Box(
                     Modifier
-                        .onGloballyPositioned { c -> centers[m] = c.positionInParent().x + c.size.width / 2f }
                         .heightIn(min = Touch)
+                        .widthIn(min = Touch)
                         .clip(CircleShape)
                         .selectable(selected = sel, enabled = !hidden, role = Role.Tab) { onSelect(m) }
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(m.label, color = color, style = LabelStyle, letterSpacing = 1.sp, maxLines = 1)
+                    Text(m.label, color = color, style = style, maxLines = 1, softWrap = false)
                 }
             }
         }
-        if (holdStill) Text("Hold still", Modifier.align(Alignment.Center), color = Color.White, style = LabelStyle)
+        if (holdStill) Text("Hold still", color = Color.White, style = style)
     }
 }
 

@@ -133,16 +133,21 @@ fun TopBar(
                 BarIcon(timerIcon, if (ui.timer > 0) "Timer ${ui.timer} seconds" else "Timer off", rot, active = ui.timer > 0) {
                     engine.setTimer(nextTimer)
                 }
-                Chip(
-                    ui.look.title, description = "Look: ${ui.look.title}", active = looksOpen,
-                    icon = Icons.Outlined.Palette, maxWidth = 96, onClick = onLooks,
-                )
-                if (ui.mode == Mode.PORTRAIT) {
-                    val f = "ƒ" + fmtF(ui.aperture)
-                    Chip(f, Modifier.turn(rot), "Background blur, aperture $f", active = apertureOpen, onClick = onAperture)
-                } else if (ui.caps.raw) {
-                    BarIcon(if (ui.raw) Icons.Outlined.RawOn else Icons.Outlined.RawOff, if (ui.raw) "RAW on" else "RAW off", rot, active = ui.raw) {
-                        engine.setRaw(!ui.raw)
+                // Fixed slots either side, so nothing shifts when the look name changes or RAW is unavailable
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Chip(
+                        ui.look.title, description = "Look: ${ui.look.title}", active = looksOpen,
+                        icon = Icons.Outlined.Palette, maxWidth = 96, onClick = onLooks,
+                    )
+                }
+                Box(Modifier.width(64.dp), contentAlignment = Alignment.Center) {
+                    if (ui.mode == Mode.PORTRAIT) {
+                        val f = "ƒ" + fmtF(ui.aperture)
+                        Chip(f, Modifier.turn(rot), "Background blur, aperture $f", active = apertureOpen, onClick = onAperture)
+                    } else if (ui.caps.raw) {
+                        BarIcon(if (ui.raw) Icons.Outlined.RawOn else Icons.Outlined.RawOff, if (ui.raw) "RAW on" else "RAW off", rot, active = ui.raw) {
+                            engine.setRaw(!ui.raw)
+                        }
                     }
                 }
             }

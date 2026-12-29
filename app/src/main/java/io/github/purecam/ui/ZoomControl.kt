@@ -39,6 +39,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -159,7 +160,11 @@ private fun ZoomButtons(engine: CameraEngine, presets: List<Float>, rot: () -> F
                             onLongPress()
                         },
                     )
-                    .semantics(mergeDescendants = true) { contentDescription = name; this.selected = selected },
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = name
+                        this.selected = selected
+                        if (disabled) disabled()
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

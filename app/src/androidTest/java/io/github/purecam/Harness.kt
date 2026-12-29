@@ -77,6 +77,15 @@ abstract class Harness {
         return o
     }
 
+    /** The zoom area swaps between buttons and dial, so an element can go stale between find and use. */
+    fun bounds(desc: String): android.graphics.Rect {
+        repeat(5) {
+            runCatching { return find(By.desc(desc)).visibleBounds }
+            SystemClock.sleep(500)
+        }
+        return find(By.desc(desc)).visibleBounds
+    }
+
     fun has(selector: BySelector) = device.hasObject(selector)
     fun tapDesc(desc: String) { find(By.desc(desc)).click(); SystemClock.sleep(250) }
     fun tapText(text: String) { find(By.text(text)).click(); SystemClock.sleep(250) }

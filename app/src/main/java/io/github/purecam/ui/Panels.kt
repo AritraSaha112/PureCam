@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -91,12 +90,11 @@ fun ApertureSlider(engine: CameraEngine) {
             Text("Blur  ƒ${fmtF(ui.aperture)}", Modifier.weight(1f), color = Color.White, style = LabelStyle)
             Text("Applied after the shot", color = Dim, style = CaptionStyle)
         }
-        Slider(
+        PureSlider(
             value = idx.toFloat(),
             onValueChange = { engine.setAperture(APERTURES[it.roundToInt().coerceIn(0, APERTURES.lastIndex)]) },
             valueRange = 0f..APERTURES.lastIndex.toFloat(),
             steps = APERTURES.size - 2,
-            colors = sliderColors(),
         )
     }
 }

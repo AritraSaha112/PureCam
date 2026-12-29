@@ -1,5 +1,6 @@
 package io.github.purecam.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -18,13 +19,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.SliderColors
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -106,14 +108,27 @@ fun Panel(content: @Composable ColumnScope.() -> Unit) {
     )
 }
 
+/** A thin line and a round thumb; steps snap without drawing a row of dots. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun sliderColors(): SliderColors = SliderDefaults.colors(
-    thumbColor = Color.White,
-    activeTrackColor = Color.White,
-    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-    activeTickColor = Color.Transparent,
-    inactiveTickColor = Color.Transparent,
-)
+fun PureSlider(value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>, steps: Int = 0) {
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        steps = steps,
+        thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(Color.White)) },
+        track = { state ->
+            Canvas(Modifier.fillMaxWidth().height(2.dp)) {
+                val span = state.valueRange.endInclusive - state.valueRange.start
+                val at = if (span > 0f) ((state.value - state.valueRange.start) / span).coerceIn(0f, 1f) else 0f
+                val y = size.height / 2
+                drawLine(Color.White.copy(alpha = 0.3f), Offset(0f, y), Offset(size.width, y), size.height)
+                drawLine(Color.White, Offset(0f, y), Offset(size.width * at, y), size.height)
+            }
+        },
+    )
+}
 
 /** Small passive label over the picture. */
 @Composable

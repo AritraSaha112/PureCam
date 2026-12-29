@@ -738,6 +738,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         rawReader?.close(); rawReader = null
     }
 
+    @SuppressLint("MissingPermission") // only reached from reopen(), which checks it
     private suspend fun openDevice(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
@@ -746,19 +747,28 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             override fun onDisconnected(d: CameraDevice) {
                 d.close()
                 if (cont.isActive) cont.resumeWithException(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
-                else lost()
+                else lost(d)
             }
             override fun onError(d: CameraDevice, error: Int) {
                 d.close()
                 if (cont.isActive) cont.resumeWithException(IllegalStateException("Camera error $error"))
-                else lost()
+                else lost(d)
             }
         }, handler)
     }
 
-    private fun lost() {
-        toast("The camera was interrupted. Reopen the app to continue.")
-        scope.launch { mutex.withLock { closeLocked() } }
+    /**
+     * Only the camera in use counts: a late callback from one that failed to open (or was already
+     * closed) must not close the camera that replaced it.
+     */
+    private fun lost(d: CameraDevice) {
+        scope.launch {
+            mutex.withLock {
+                if (device !== d) return@withLock
+                toast("The camera was interrupted. Reopen the app to continue.")
+                closeLocked()
+            }
+        }
     }
 
     private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>, physicalId: String?): CameraCaptureSession =

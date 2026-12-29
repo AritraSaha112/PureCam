@@ -84,8 +84,8 @@ class S21LayoutTest : Harness() {
         assertNear(after, ui.zoom)
         shot("s21_after_pinch")
         // drag along the zoom buttons: the dial appears and zoom follows
-        val area = find(By.desc("Zoom 2×")).visibleBounds
         zoomTo("1×", 1f)
+        val area = bounds("Zoom 2×")
         val before = ui.zoom
         device.swipe(area.centerX() + 250, area.centerY(), area.centerX() - 150, area.centerY(), 40)
         assertTrue("drag should zoom in, got ${ui.zoom}", ui.zoom > before + 0.3f)
@@ -116,7 +116,7 @@ class S21LayoutTest : Harness() {
     @Test fun flipStartsAtOneTimes() {
         zoomTo("3×", 3f)
         tapDesc("Switch camera")
-        waitFor("front") { ui.ready && ui.lens?.front == true }
+        waitFor("front") { ui.ready && ui.lens?.front == true && engine.openCameraId == "1" }
         assertNear(1f, ui.zoom)
         assertEquals("1", engine.openCameraId)
         assertFalse(has(By.desc("Zoom 3×")))

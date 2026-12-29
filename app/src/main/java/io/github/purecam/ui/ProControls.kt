@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -126,27 +125,21 @@ fun ProSliderPanel(engine: CameraEngine, control: ProControl?) {
                 }
             }
         }
-        val colors = sliderColors()
         when (control) {
             ProControl.ISO -> {
                 val stops = (ISO_STOPS.filter { it in caps.isoRange } + caps.isoRange.first + caps.isoRange.last).distinct().sorted()
                 val cur = ui.iso ?: ui.liveIso
-                StepSlider(stops.size, stops.indices.minBy { abs(stops[it] - cur) }, colors) { engine.setIso(stops[it]) }
+                StepSlider(stops.size, stops.indices.minBy { abs(stops[it] - cur) }) { engine.setIso(stops[it]) }
             }
             ProControl.SHUTTER -> {
                 val stops = SHUTTER_STOPS.filter { it in caps.expRange }.sorted()
                 if (stops.size >= 2) {
                     val cur = ui.exposure ?: ui.liveExposure
-                    StepSlider(stops.size, stops.indices.minBy { abs(stops[it] - cur) }, colors) { engine.setExposure(stops[it]) }
+                    StepSlider(stops.size, stops.indices.minBy { abs(stops[it] - cur) }) { engine.setExposure(stops[it]) }
                 }
             }
             ProControl.FOCUS -> {
-                Slider(
-                    value = ui.focus ?: 0f,
-                    onValueChange = { engine.setFocus(it) },
-                    valueRange = 0f..caps.minFocus,
-                    colors = colors,
-                )
+                PureSlider(value = ui.focus ?: 0f, onValueChange = { engine.setFocus(it) }, valueRange = 0f..caps.minFocus)
                 Row(Modifier.fillMaxWidth()) {
                     Text("∞ far", Modifier.weight(1f), color = Dim, style = TinyStyle)
                     Text("near", color = Dim, style = TinyStyle)
@@ -154,7 +147,7 @@ fun ProSliderPanel(engine: CameraEngine, control: ProControl?) {
             }
             ProControl.EV -> {
                 val n = caps.evRange.last - caps.evRange.first + 1
-                StepSlider(n, ui.ev - caps.evRange.first, colors) { engine.setEv(caps.evRange.first + it) }
+                StepSlider(n, ui.ev - caps.evRange.first) { engine.setEv(caps.evRange.first + it) }
             }
             ProControl.WB -> {
                 Row(
@@ -171,13 +164,12 @@ fun ProSliderPanel(engine: CameraEngine, control: ProControl?) {
 }
 
 @Composable
-private fun StepSlider(count: Int, index: Int, colors: androidx.compose.material3.SliderColors, onIndex: (Int) -> Unit) {
+private fun StepSlider(count: Int, index: Int, onIndex: (Int) -> Unit) {
     if (count < 2) return
-    Slider(
+    PureSlider(
         value = index.coerceIn(0, count - 1).toFloat(),
         onValueChange = { onIndex(it.roundToInt().coerceIn(0, count - 1)) },
         valueRange = 0f..(count - 1).toFloat(),
         steps = (count - 2).coerceAtLeast(0),
-        colors = colors,
     )
 }

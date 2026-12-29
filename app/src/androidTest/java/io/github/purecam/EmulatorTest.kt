@@ -19,7 +19,10 @@ class EmulatorTest : Harness() {
     @Before fun start() {
         device.executeShellCommand("dumpsys gfxinfo ${context.packageName} reset")
         launch()
-        if (ui.lens?.front == true) tapDesc("Switch camera")
+        if (ui.lens?.front == true) {
+            tapDesc("Switch camera")
+            waitFor("back camera") { ui.ready && ui.lens?.front == false }
+        }
         if (ui.mode.label != "PHOTO") mode("PHOTO")
     }
 
@@ -57,6 +60,9 @@ class EmulatorTest : Harness() {
     @Test fun frontCameraPhoto() {
         tapDesc("Switch camera")
         waitFor("front") { ui.ready && ui.lens?.front == true }
+        SystemClock.sleep(3000) // a lens the phone refuses is replaced, which takes a moment
+        waitFor("front camera open") { ui.ready && ui.lens?.front == true }
+        note("front camera: ${engine.openCameraId}, refused: ${ui.blocked}")
         shot("emu_front")
         decode(takePhoto())
         tapDesc("Switch camera")
