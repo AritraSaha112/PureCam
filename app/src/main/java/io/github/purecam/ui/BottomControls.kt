@@ -6,9 +6,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +38,6 @@ import androidx.compose.material.icons.outlined.Cameraswitch
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,10 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -205,7 +213,22 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
                 if (!video && ui.timer > 0 && !busy) Icon(Icons.Outlined.Timer, null, Modifier.turn(rot), tint = Color.Black)
             }
         }
-        if (busy) CircularProgressIndicator(Modifier.size(84.dp), color = Amber, strokeWidth = 3.dp)
+        if (busy) BusyArc()
+    }
+}
+
+/** A fixed-length arc turning on the shutter's outer ring, so it is as visible in every frame. */
+@Composable
+private fun BusyArc() {
+    val turn = rememberInfiniteTransition(label = "busy")
+        .animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "turn")
+    Canvas(Modifier.size(76.dp).graphicsLayer { rotationZ = turn.value }) {
+        val w = 3.dp.toPx()
+        drawArc(
+            Amber, startAngle = -90f, sweepAngle = 100f, useCenter = false,
+            topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w),
+            style = Stroke(w, cap = StrokeCap.Round),
+        )
     }
 }
 
