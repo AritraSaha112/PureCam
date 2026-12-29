@@ -87,7 +87,16 @@ abstract class Harness {
     }
 
     fun has(selector: BySelector) = device.hasObject(selector)
-    fun tapDesc(desc: String) { find(By.desc(desc)).click(); SystemClock.sleep(250) }
+    /** The screen can change between finding and clicking (dial to buttons), so try again if it does. */
+    fun tapDesc(desc: String) {
+        try {
+            find(By.desc(desc)).click()
+        } catch (e: androidx.test.uiautomator.StaleObjectException) {
+            SystemClock.sleep(1500)
+            find(By.desc(desc)).click()
+        }
+        SystemClock.sleep(250)
+    }
     fun tapText(text: String) { find(By.text(text)).click(); SystemClock.sleep(250) }
     fun shot(name: String) { SystemClock.sleep(350); device.takeScreenshot(File(dir, "$name$tag.png")) }
 

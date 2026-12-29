@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
@@ -52,6 +53,7 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
     if (showReport) DiagnosticsDialog(engine) { showReport = false }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Surface1,
     ) {
@@ -78,6 +80,7 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
             VideoProfile.entries.forEach { p ->
                 Choice(p.title, p.detail, ui.videoProfile == p, enabled = p != VideoProfile.LOG || ui.caps.log) { engine.setVideoProfile(p) }
             }
+            Header("Codec")
             Codec.entries.forEach { c ->
                 Choice(c.title, c.detail, ui.codec == c) { engine.setCodec(c) }
             }

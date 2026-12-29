@@ -149,7 +149,7 @@ fun CameraScreen(engine: CameraEngine) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = if (video) 0.75f else 0f))))
+                .background(if (video) VideoScrim else NoScrim)
                 .padding(bottom = navInset),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -178,6 +178,12 @@ fun CameraScreen(engine: CameraEngine) {
         if (showSettings) SettingsSheet(engine) { showSettings = false }
     }
 }
+
+/** Keeps the controls readable over a bright video preview. */
+private val VideoScrim = Brush.verticalGradient(
+    0f to Color.Transparent, 0.4f to Color.Black.copy(alpha = 0.5f), 1f to Color.Black.copy(alpha = 0.8f),
+)
+private val NoScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
 
 /** A tiny, blurred copy of what is on screen: cheap to make and to draw while the camera restarts. */
 private fun softSnapshot(view: TextureView): ImageBitmap? {

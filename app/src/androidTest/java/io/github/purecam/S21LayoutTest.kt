@@ -132,7 +132,11 @@ class S21LayoutTest : Harness() {
         waitFor("recording") { ui.recording }
         zoomTo("3×", 3f)
         zoomTo("2×", 2f)
-        assertFalse(find(By.desc("Zoom .5×")).isEnabled)
+        // .5× is another camera: its button must do nothing while recording
+        tapDesc("Zoom .5×")
+        SystemClock.sleep(1500)
+        expectZoom(2f, 0.5f)
+        assertTrue(ui.recording)
         shot("s21_recording")
         SystemClock.sleep(1500)
         shutter("Stop recording")

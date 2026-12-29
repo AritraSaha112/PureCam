@@ -325,7 +325,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private fun lensFor(key: String): Lens? = ui.lenses.firstOrNull { it.key == key }
 
     /** Copies the model into the UI state. */
-    private fun syncZoom() {
+    private fun syncZoom(remember: Boolean = true) {
         zoomNow = zoomModel.zoom
         ui.zoom = zoomModel.zoom
         val key = zoomModel.lens?.key ?: return
@@ -333,7 +333,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val l = lensFor(key) ?: return
         ui.lens = l
         ui.caps = capsOf(l)
-        if (!ui.mode.video) prefs.lastLens = l.key
+        // A lens that still has to be opened is remembered once it has (see openLocked)
+        if (remember && !ui.mode.video) prefs.lastLens = l.key
     }
 
     private fun stopAnimation() {
@@ -351,7 +352,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         if (ui.focusPoint != null) clearFocus()
         if (change == ZoomChange.REOPEN) {
             onBeforeReopen?.invoke()
-            syncZoom()
+            syncZoom(remember = false)
             resetManual()
             reopen()
         } else {
@@ -585,7 +586,9 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     throw e
                 } catch (e: Exception) {
                     closeLocked()
-                    val busy = e is CameraAccessException && e.reason in setOf(
+                    // A hidden ID that "disconnects" on open is refused for good, not busy: fall back from it
+                    val listed = runCatching { l.openId in cm.cameraIdList }.getOrDefault(true)
+                    val busy = listed && e is CameraAccessException && e.reason in setOf(
                         CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE,
                         CameraAccessException.CAMERA_DISABLED, CameraAccessException.CAMERA_DISCONNECTED,
                     )
@@ -701,6 +704,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         openLens = l
         openCameraId = l.openId
         openVideo = video
+
         session = if (video) {
             createSession(dev, outputs, l.physicalId)
         } else {
@@ -710,6 +714,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
         val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val aspect = if (so % 180 == 0) prevSize.width.toFloat() / prevSize.height else prevSize.height.toFloat() / prevSize.width
+        if (!video) prefs.lastLens = l.key
         firstFrame = true
         main.post { ui.previewAspect = aspect; ui.lens?.let { ui.caps = capsOf(it) }; ui.ready = true }
         startPreviewLocked()

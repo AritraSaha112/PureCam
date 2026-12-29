@@ -209,7 +209,8 @@ private fun ZoomDial(engine: CameraEngine, lo: Float, hi: Float, presets: List<F
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 2.dp)) { LiveZoomText(engine) { 0f } }
-        Canvas(Modifier.fillMaxWidth().height(40.dp)) {
+        // its own dark band, so the ticks read over a bright picture too
+        Canvas(Modifier.fillMaxWidth().height(40.dp).background(Color.Black.copy(alpha = 0.4f))) {
             val cx = size.width / 2f
             val pxPerE = DIAL_DP_PER_E.dp.toPx()
             val at = ln(engine.ui.zoom) // read while drawing, so turning the dial only redraws
