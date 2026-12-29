@@ -193,6 +193,10 @@ class S21LayoutTest : Harness() {
         shot("s21_settings")
         device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 4, 20)
         shot("s21_settings_bottom")
+        // large text needs more than one swipe
+        repeat(3) {
+            if (!has(By.text("Camera diagnostics"))) device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 4, 20)
+        }
         tapText("Camera diagnostics")
         SystemClock.sleep(500)
         shot("s21_diagnostics")

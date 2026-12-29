@@ -35,7 +35,8 @@ class EmulatorTest : Harness() {
 
     private fun pickLook(look: Look) {
         tapDesc("Look: ${ui.look.title}")
-        tapText(look.title)
+        // the chip itself shows the current look's name, so only tap a name that differs from it
+        if (ui.look != look) tapText(look.title)
         waitFor("look") { ui.look == look }
         tapDesc("Look: ${look.title}")
     }
