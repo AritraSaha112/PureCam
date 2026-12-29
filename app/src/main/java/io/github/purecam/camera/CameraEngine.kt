@@ -36,6 +36,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
@@ -56,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -69,11 +71,13 @@ import java.io.FileDescriptor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
-import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -115,16 +119,15 @@ class CamUi {
     var lastIsVideo by mutableStateOf(false)
     var focusPoint by mutableStateOf<Offset?>(null)
     var focusLocked by mutableStateOf(false)
+    /** Zoom relative to the 1× lens (0.5, 1, 2.4, 3 …). Mirrors [ZoomModel.zoom]. */
     var zoom by mutableFloatStateOf(1f)
     var liveIso by mutableIntStateOf(0)
     var liveExposure by mutableLongStateOf(0L)
     var activeSensor by mutableStateOf<String?>(null)
     /** Extra zoom PureCam applies itself when the phone ignores a zoom request (viewfinder + saved photo). */
     var softZoom by mutableFloatStateOf(1f)
-    /** Time of the last zoom change, used to show the zoom dial. */
+    /** Time of the last pinch or dial movement, used to show the zoom dial. */
     var zoomActivity by mutableLongStateOf(0L)
-    /** Bumped right before the camera reopens on its own (zooming across lenses), so the UI can blur-transition. */
-    var transitionRequest by mutableIntStateOf(0)
     /** Focal length (mm) the camera reports for the current frame: tells whether the telephoto module is really in use. */
     var liveFocal by mutableFloatStateOf(0f)
     var rotation by mutableIntStateOf(0)
@@ -167,7 +170,7 @@ class CamUi {
     val lenses: List<Lens> get() = (if (mode.video) videoLenses else photoLenses).filter { it.key !in blocked }
 }
 
-class CameraEngine(private val app: Context) {
+class CameraEngine(private val app: Context, lensSource: (CameraManager) -> LensSet = LensCatalog::discover) {
     private val cm = app.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("PureCam-camera").apply { start() }
     private val handler = Handler(thread.looper)
@@ -185,7 +188,6 @@ class CameraEngine(private val app: Context) {
 
     @Volatile private var texture: SurfaceTexture? = null
     @Volatile private var resumed = false
-    @Volatile private var previewPending = false
     @Volatile private var orientation = 0
     @Volatile private var firstFrame = false
 
@@ -202,8 +204,36 @@ class CameraEngine(private val app: Context) {
     private var lastAeState = CameraMetadata.CONTROL_AE_STATE_INACTIVE
     private var afRegion: MeteringRectangle? = null
     private var afResetJob: Job? = null
-    private var zoomJob: Job? = null
     private var lastUiUpdate = 0L
+
+    // Zoom: [zoomModel] belongs to the main thread; [zoomNow] is what the camera thread reads
+    private val zoomModel = ZoomModel()
+    @Volatile private var zoomNow = 1f
+    private var animation: Job? = null
+    private val mainScope = CoroutineScope(SupervisorJob() + main.asCoroutineDispatcher())
+    /** Set by the UI: called just before the camera is reopened, while the old picture is still there. */
+    var onBeforeReopen: (() -> Unit)? = null
+    /** Zoom value of the last preview / still request and the camera it went to (for tests and logs). */
+    @Volatile var lastPreviewZoom = 0f
+        private set
+    @Volatile var lastStillZoom = 0f
+        private set
+    @Volatile var openCameraId: String? = null
+        private set
+
+    private val capsCache = ConcurrentHashMap<String, LensCaps>()
+    private val previewSignal = Channel<Unit>(Channel.CONFLATED)
+    private val reopenSeq = AtomicInteger()
+
+    /** True from the shutter press until that photo is saved: one merge in memory at a time. */
+    private val shotBusy = AtomicBoolean(false)
+    private val toggling = AtomicBoolean(false)
+    private var shotJob: Job? = null
+    private var counting = false
+
+    // Zoom the phone ignored, and the request value it was measured for
+    private var softNow = 1f
+    private var softAsked = 1f
 
     // Video recording
     private var recorderSurface: Surface? = null
@@ -214,7 +244,7 @@ class CameraEngine(private val app: Context) {
     private var videoFps = 30
 
     init {
-        val set = LensCatalog.discover(cm)
+        val set = lensSource(cm)
         ui.photoLenses = set.photo
         ui.videoLenses = set.video
         ui.raw = prefs.raw
@@ -234,7 +264,17 @@ class CameraEngine(private val app: Context) {
         ui.stabilization = prefs.stabilization
         val lens = set.photo.firstOrNull { it.key == prefs.lastLens } ?: LensCatalog.main(set.photo, front = false) ?: set.photo.firstOrNull()
         ui.lens = lens
-        lens?.let { ui.caps = capsOf(it) }
+        zoomModel.setLenses(ui.lenses.map(::spec))
+        lens?.let { zoomModel.select(spec(it)) }
+        syncZoom()
+        // Latest value wins: however fast the zoom or a slider moves, at most ~30 requests a second,
+        // and the last change is always sent.
+        scope.launch {
+            for (signal in previewSignal) {
+                mutex.withLock { startPreviewLocked() }
+                delay(33)
+            }
+        }
         refreshThumbnail()
     }
 
@@ -252,6 +292,7 @@ class CameraEngine(private val app: Context) {
 
     fun onPause() {
         resumed = false
+        cancelCountdown()
         scope.launch { mutex.withLock { closeLocked() } }
     }
 
@@ -274,146 +315,107 @@ class CameraEngine(private val app: Context) {
     }
 
     // ------------------------------------------------------------------ lenses & zoom
+    // All of these run on the main thread. The maths lives in [ZoomModel].
 
-    private fun sameCamera(a: Lens, b: Lens) = a.zoomRatio != null && b.zoomRatio != null && a.openId == b.openId
-
-    /** True when switching to [l] needs the camera to be reopened (the UI shows a blur transition). */
-    fun needsReopen(l: Lens): Boolean {
-        val cur = ui.lens ?: return true
-        return cur.key != l.key && !sameCamera(cur, l)
+    private fun spec(l: Lens): ZoomLens {
+        val c = capsOf(l)
+        return ZoomLens(l.key, l.openId, l.front, l.ratio, l.zoomRatio, c.minZoom, c.maxZoom)
     }
 
-    fun selectLens(l: Lens) {
-        val cur = ui.lens ?: return
-        if (l.key == cur.key) {
-            if (abs(ui.zoom - 1f) > 0.01f) animateZoom(1f)
-            return
-        }
-        if (sameCamera(cur, l)) {
-            // Smooth zoom to the other lens; the phone hands over to the right module by itself.
-            val eff = cur.zoomRatio!! * ui.zoom
-            ui.lens = l
-            ui.zoom = eff / l.zoomRatio!!
-            rememberLens(l)
-            animateZoom(1f)
-            return
-        }
-        if (ui.recording) {
-            toast("This lens can't be switched to while recording")
-            return
-        }
+    private fun lensFor(key: String): Lens? = ui.lenses.firstOrNull { it.key == key }
+
+    /** Copies the model into the UI state. */
+    private fun syncZoom(remember: Boolean = true) {
+        zoomNow = zoomModel.zoom
+        ui.zoom = zoomModel.zoom
+        val key = zoomModel.lens?.key ?: return
+        if (ui.lens?.key == key) return
+        val l = lensFor(key) ?: return
         ui.lens = l
-        rememberLens(l)
-        ui.zoom = 1f
-        resetManual()
         ui.caps = capsOf(l)
-        clearFocus()
-        reopen()
+        // A lens that still has to be opened is remembered once it has (see openLocked)
+        if (remember && !ui.mode.video) prefs.lastLens = l.key
     }
 
-    private fun rememberLens(l: Lens) { if (!ui.mode.video) prefs.lastLens = l.key }
+    private fun stopAnimation() {
+        animation?.cancel()
+        animation = null
+    }
+
+    private fun applyZoom(change: ZoomChange) {
+        when (change) {
+            ZoomChange.NONE -> return
+            ZoomChange.REFUSED -> { toast("This lens can't be switched to while recording"); return }
+            else -> {}
+        }
+        // A focus point measured at another zoom no longer matches the picture
+        if (ui.focusPoint != null) clearFocus()
+        if (change == ZoomChange.REOPEN) {
+            onBeforeReopen?.invoke()
+            syncZoom(remember = false)
+            resetManual()
+            reopen()
+        } else {
+            syncZoom()
+            requestPreview()
+        }
+    }
+
+    /** A zoom button: exactly [target]× relative to the 1× lens. */
+    fun tapZoom(target: Float) {
+        stopAnimation()
+        applyZoom(zoomModel.tap(target, ui.recording, SystemClock.uptimeMillis()))
+        if (!zoomModel.animating) return
+        animation = mainScope.launch {
+            var more = true
+            while (more) {
+                delay(16)
+                more = zoomModel.tick(SystemClock.uptimeMillis())
+                syncZoom()
+                requestPreview()
+            }
+        }
+    }
+
+    /** Pinch zoom. Zoom runs continuously across all lenses, like an iPhone. */
+    fun pinch(factor: Float) = dragZoom(zoomModel.zoom * factor)
+
+    fun dragZoom(target: Float) {
+        stopAnimation()
+        ui.zoomActivity = SystemClock.uptimeMillis()
+        applyZoom(zoomModel.drag(target, ui.recording))
+    }
 
     fun flip() {
-        val cur = ui.lens ?: return
         if (ui.recording) return
-        LensCatalog.main(ui.lenses, front = !cur.front)?.let { selectLens(it) }
+        stopAnimation()
+        cancelCountdown()
+        applyZoom(zoomModel.flip(false))
     }
-
-    /** Pinch zoom. On zoom-ratio lenses the zoom runs continuously across all lenses, like an iPhone. */
-    fun pinch(factor: Float) {
-        val l = ui.lens ?: return
-        setEffectiveZoom(l.ratio * ui.zoom * factor)
-    }
-
-    /** Zoom shown to the user, relative to the main 1× lens (0.5×, 1×, 3×, 5.4× …). */
-    fun effectiveZoom(): Float = (ui.lens?.ratio ?: 1f) * ui.zoom
 
     /** Smallest and largest zoom reachable on the current side of the phone. */
-    fun zoomRange(): Pair<Float, Float> {
-        val cur = ui.lens ?: return 1f to 1f
-        val fam = ui.lenses.filter { it.front == cur.front }
-        if (fam.isEmpty()) return 1f to 1f
-        val lo = fam.minOf { it.ratio }
-        val hi = fam.maxOf { l -> val c = capsOf(l); if (l.zoomRatio != null) c.maxZoom else l.ratio * c.maxZoom }
-        return lo to max(hi.coerceAtMost(10f), lo)
-    }
+    fun zoomRange(): Pair<Float, Float> = zoomModel.range()
 
-    /**
-     * Continuous zoom across every lens, like the iPhone dial: picks the right lens for [target]
-     * and the remaining digital zoom on it. Crossing to a lens on a different camera (e.g. 1× → 0.5×)
-     * reopens the camera once, with a little hysteresis so it doesn't flip back and forth.
-     */
-    fun setEffectiveZoom(target: Float) {
-        val cur = ui.lens ?: return
-        val (lo, hi) = zoomRange()
-        val eff = target.coerceIn(lo, hi)
-        val fam = ui.lenses.filter { it.front == cur.front }
-        var pick = fam.filter { it.ratio <= eff * 1.001f }.maxByOrNull { it.ratio } ?: fam.minBy { it.ratio }
-        zoomJob?.cancel()
-        ui.zoomActivity = SystemClock.uptimeMillis()
-        if (needsReopen(pick)) {
-            val curMax = if (cur.zoomRatio != null) ui.caps.maxZoom else cur.ratio * ui.caps.maxZoom
-            val stay = ui.recording ||
-                (pick.ratio > cur.ratio && eff <= curMax && eff < pick.ratio * 1.05f) ||
-                (pick.ratio < cur.ratio && eff > cur.ratio * 0.97f)
-            if (stay) pick = cur
-        }
-        if (!needsReopen(pick)) {
-            ui.lens = pick
-            ui.zoom = (eff / pick.ratio).coerceAtLeast(if (pick.zoomRatio != null) ui.caps.minZoom / pick.ratio else 1f)
-            requestPreview()
-            return
-        }
-        ui.transitionRequest++
-        ui.lens = pick
-        ui.zoom = (eff / pick.ratio).coerceAtLeast(1f)
-        ui.caps = capsOf(pick)
-        rememberLens(pick)
-        clearFocus()
-        reopen()
-    }
+    /** Values of the zoom buttons for the current side of the phone. */
+    fun zoomPresets(): List<Float> = zoomModel.presets()
 
-    private fun animateZoom(target: Float) {
-        zoomJob?.cancel()
-        val start = ui.zoom
-        zoomJob = scope.launch {
-            val steps = 20
-            for (i in 1..steps) {
-                val t = i / steps.toFloat()
-                val e = 1f - (1f - t) * (1f - t) * (1f - t) // ease-out cubic
-                // interpolate in log space so the zoom feels even
-                val z = kotlin.math.exp(ln(start) + (ln(target) - ln(start)) * e)
-                main.post { ui.zoom = z }
-                mutex.withLock { zoomLocked = z; startPreviewLocked() }
-                delay(16)
-            }
-            zoomLocked = null
-        }
-    }
-
-    /** Zoom value used while an animation is running (UI state lags one frame behind). */
-    @Volatile private var zoomLocked: Float? = null
-    private fun currentZoom() = zoomLocked ?: ui.zoom
+    /** True when going to [target] would mean switching cameras (not possible while recording). */
+    fun zoomNeedsReopen(target: Float) = zoomModel.needsReopen(target)
 
     // ------------------------------------------------------------------ modes & settings
 
     fun setMode(m: Mode) {
         if (m == ui.mode || ui.recording) return
+        cancelCountdown()
+        stopAnimation()
         val videoChange = m.video != ui.mode.video
+        val before = ui.lens?.key
         ui.mode = m
         if (m != Mode.PRO) resetManual()
-        val cur = ui.lens
-        val list = ui.lenses
-        if (cur == null || list.none { it.key == cur.key }) {
-            val front = cur?.front ?: false
-            val r = cur?.let { it.ratio * ui.zoom } ?: 1f
-            val next = list.filter { it.front == front }.minByOrNull { abs(ln(it.ratio / r)) } ?: list.firstOrNull()
-            ui.lens = next
-            ui.zoom = 1f
-            next?.let { ui.caps = capsOf(it) }
-        }
+        zoomModel.setLenses(ui.lenses.map(::spec))
+        syncZoom()
         clearFocus()
-        if (videoChange || ui.lens?.key != cur?.key) reopen() else requestPreview()
+        if (videoChange || ui.lens?.key != before) reopen() else requestPreview()
     }
 
     fun setFlash(f: Flash) { ui.flash = f; prefs.flash = f; requestPreview() }
@@ -448,11 +450,12 @@ class CameraEngine(private val app: Context) {
 
     /** Tap-to-focus/meter. nx, ny are 0..1 positions on the (portrait) preview. */
     fun tapFocus(nx: Float, ny: Float) {
-        val l = ui.lens ?: return
+        if (ui.lens == null) return
         ui.focusPoint = Offset(nx, ny)
         ui.focusLocked = false
         scope.launch {
             mutex.withLock {
+                val l = openLens ?: return@withLock
                 afRegion = meteringRect(l, nx, ny)
                 startPreviewLocked()
                 if (ui.focus == null) triggerAfLocked()
@@ -468,15 +471,30 @@ class CameraEngine(private val app: Context) {
     /** Shutter button / volume key. */
     fun shutter() {
         if (ui.mode.video) { toggleRecording(); return }
-        if (ui.capturing || ui.countdown > 0 || !ui.ready) return
-        scope.launch {
-            val t = ui.timer
-            if (t > 0) {
-                for (i in t downTo 1) { main.post { ui.countdown = i }; delay(1000) }
-                main.post { ui.countdown = 0 }
+        if (!ui.ready || !shotBusy.compareAndSet(false, true)) return
+        val t = ui.timer
+        shotJob = scope.launch {
+            try {
+                if (t > 0) {
+                    counting = true
+                    for (i in t downTo 1) { main.post { ui.countdown = i }; delay(1000) }
+                    counting = false
+                    main.post { ui.countdown = 0 }
+                }
+                // The camera is only held while the frames are taken; merging and saving run without it,
+                // so zoom, focus and mode changes keep working meanwhile.
+                val finish = mutex.withLock { captureLocked() }
+                finish?.invoke()
+            } finally {
+                counting = false
+                shotBusy.set(false)
+                main.post { ui.countdown = 0; ui.capturing = false; ui.processing = false }
             }
-            mutex.withLock { captureLocked() }
         }
+    }
+
+    private fun cancelCountdown() {
+        handler.post { if (counting) shotJob?.cancel() }
     }
 
     private fun clearFocus() {
@@ -501,24 +519,33 @@ class CameraEngine(private val app: Context) {
      */
     private fun checkZoomApplied(r: CaptureRequest, res: TotalCaptureResult) {
         val l = openLens ?: return
-        val active = l.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
-        val asked = r.get(CaptureRequest.SCALER_CROP_REGION)
-        val got = res.get(CaptureResult.SCALER_CROP_REGION)
-        var soft = 1f
-        if (asked != null && got != null && asked.width() > 0 && got.width() > 0) {
-            val wanted = active.width().toFloat() / asked.width()
-            var applied = active.width().toFloat() / got.width()
-            if (Build.VERSION.SDK_INT >= 30) res.get(CaptureResult.CONTROL_ZOOM_RATIO)?.let { applied *= it }
-            soft = (wanted / applied).coerceAtLeast(1f)
-            if (soft < 1.03f) soft = 1f
-        }
-        if (abs(soft - ui.softZoom) > 0.02f) {
+        val soft = ignoredZoom(r, res, l)
+        // The value this very frame was requested with (results arrive a few frames late)
+        val zoomAsked = r.tag as? Float ?: return
+        if (abs(soft - softNow) > 0.02f) {
             softSamples++
             if (softSamples >= 2 || soft == 1f) {
                 softSamples = 0
+                softNow = soft
+                softAsked = zoomAsked
                 main.post { ui.softZoom = soft }
             }
-        } else softSamples = 0
+        } else {
+            softSamples = 0
+            softAsked = zoomAsked
+        }
+    }
+
+    /** Zoom the phone ignored for one capture: what was asked for against what the camera reports. */
+    private fun ignoredZoom(r: CaptureRequest, res: TotalCaptureResult, l: Lens): Float {
+        val active = l.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return 1f
+        val asked = r.get(CaptureRequest.SCALER_CROP_REGION) ?: return 1f
+        val got = res.get(CaptureResult.SCALER_CROP_REGION) ?: return 1f
+        if (asked.width() <= 0 || got.width() <= 0) return 1f
+        var applied = active.width().toFloat() / got.width()
+        if (Build.VERSION.SDK_INT >= 30) res.get(CaptureResult.CONTROL_ZOOM_RATIO)?.let { applied *= it }
+        val soft = (active.width().toFloat() / asked.width() / applied).coerceAtLeast(1f)
+        return if (soft < 1.03f) 1f else soft
     }
 
     /** Target file for a shot taken by Samsung's camera (the only app allowed to use the telephoto). */
@@ -543,8 +570,11 @@ class CameraEngine(private val app: Context) {
     // ------------------------------------------------------------------ open / close
 
     private fun reopen() {
+        val seq = reopenSeq.incrementAndGet()
         scope.launch {
             mutex.withLock {
+                // Quick taps queue several reopens; only the newest one matters
+                if (seq != reopenSeq.get()) return@withLock
                 closeLocked()
                 val t = texture
                 val l = ui.lens
@@ -556,12 +586,8 @@ class CameraEngine(private val app: Context) {
                     throw e
                 } catch (e: Exception) {
                     closeLocked()
-                    val busy = e is CameraAccessException && e.reason in setOf(
-                        CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE,
-                        CameraAccessException.CAMERA_DISABLED, CameraAccessException.CAMERA_DISCONNECTED,
-                    )
-                    if (busy) {
-                        toast("Camera is busy. Close other camera apps and try again.")
+                    if (isBusy(l, e)) {
+                        toast(BUSY)
                         return@withLock
                     }
                     // 1) Same lens through the multi-camera zoom system
@@ -576,27 +602,59 @@ class CameraEngine(private val app: Context) {
                             closeLocked()
                         }
                     }
-                    // 2) Give up on this lens and go back to the main one
-                    val others = ui.lenses.filter { it.key != l.key && it.key != alt?.key }
-                    val fb = LensCatalog.main(others, l.front) ?: LensCatalog.main(others, !l.front)
-                    ui.blocked = ui.blocked + l.key + listOfNotNull(alt?.key)
-                    if (fb == null) { toast("Couldn't open the camera: ${e.message}"); return@withLock }
-                    toast("The ${l.label}× lens isn't available to apps on this phone. Switched to ${fb.label}×.")
-                    ui.lens = fb
-                    ui.caps = capsOf(fb)
-                    try { openLocked(fb, t) } catch (e3: Exception) {
-                        closeLocked(); toast("Couldn't open the camera: ${e3.message}")
+                    // 2) Give up on this lens and go back to the main one. Phones can list several hidden
+                    // IDs that all refuse, so carry on until one opens.
+                    val refused = mutableSetOf(l.key)
+                    alt?.let { refused += it.key }
+                    var reason = e
+                    while (true) {
+                        ui.blocked = ui.blocked + refused
+                        val others = ui.lenses.filter { it.key !in refused }
+                        val fb = LensCatalog.main(others, l.front) ?: LensCatalog.main(others, !l.front)
+                        if (fb == null) { toast("Couldn't open the camera: ${reason.message}"); return@withLock }
+                        zoomNow = fb.ratio
+                        main.post { useFallback(fb) }
+                        try {
+                            openLocked(fb, t)
+                            toast("The ${l.label}× lens isn't available to apps on this phone. Switched to ${fb.label}×.")
+                            return@withLock
+                        } catch (e3: CancellationException) {
+                            throw e3
+                        } catch (e3: Exception) {
+                            closeLocked()
+                            if (isBusy(fb, e3)) { toast(BUSY); return@withLock }
+                            refused += fb.key
+                            reason = e3
+                        }
                     }
                 }
             }
         }
     }
 
+    /** A hidden ID that "disconnects" on open is refused for good; only a listed camera can be busy. */
+    private fun isBusy(l: Lens, e: Exception): Boolean {
+        val listed = runCatching { l.openId in cm.cameraIdList }.getOrDefault(true)
+        return listed && e is CameraAccessException && e.reason in setOf(
+            CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE,
+            CameraAccessException.CAMERA_DISABLED, CameraAccessException.CAMERA_DISCONNECTED,
+        )
+    }
+
     private fun replaceLens(old: Lens, new: Lens) {
         ui.photoLenses = ui.photoLenses.map { if (it.key == old.key) new else it }
         ui.videoLenses = ui.videoLenses.map { if (it.key == old.key) new else it }
-        ui.lens = new
-        ui.caps = capsOf(new)
+        zoomNow = new.ratio
+        main.post { useFallback(new) }
+    }
+
+    private fun useFallback(l: Lens) {
+        stopAnimation()
+        zoomModel.setLenses(ui.lenses.map(::spec))
+        zoomModel.select(spec(l))
+        ui.lens = null
+        syncZoom()
+        requestPreview()
     }
 
     @SuppressLint("MissingPermission")
@@ -604,6 +662,9 @@ class CameraEngine(private val app: Context) {
         val ch = l.chars
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: error("No stream configuration")
         val caps = capsOf(l)
+        // RAW is wired up whenever this camera offers it, so it works whichever zoom button opened it
+        val rawWanted = ui.raw && ui.mode != Mode.PORTRAIT &&
+            (caps.raw || ui.lenses.any { it.openId == l.openId && it.physicalId == l.physicalId && capsOf(it).raw })
         val video = ui.mode.video
         val outputs = mutableListOf<Surface>()
         // Photo outputs to try, best first. Each entry builds its readers and returns their surfaces.
@@ -647,7 +708,7 @@ class CameraEngine(private val app: Context) {
             val yuv = {
                 ImageReader.newInstance(yuvSize!!.width, yuvSize.height, ImageFormat.YUV_420_888, MAX_BURST + 2).also { yuvReader = it }.surface
             }
-            if (caps.raw && ui.raw && ui.mode != Mode.PORTRAIT) {
+            if (rawWanted) {
                 if (yuvOk) photoPlans += { listOf(yuv(), raw()) }
                 photoPlans += { listOf(jpeg(), raw()) }
             }
@@ -658,18 +719,21 @@ class CameraEngine(private val app: Context) {
         val dev = openDevice(l.openId)
         device = dev
         openLens = l
+        openCameraId = l.openId
         openVideo = video
+
         session = if (video) {
             createSession(dev, outputs, l.physicalId)
         } else {
             openPhotoSession(dev, outputs, photoPlans, l.physicalId).also {
-                if (caps.raw && ui.raw && ui.mode != Mode.PORTRAIT && rawReader == null) toast("RAW isn't available on this lens; saving JPEG only.")
+                if (rawWanted && rawReader == null) toast("RAW isn't available on this lens; saving JPEG only.")
             }
         }
         val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val aspect = if (so % 180 == 0) prevSize.width.toFloat() / prevSize.height else prevSize.height.toFloat() / prevSize.width
+        if (!video) prefs.lastLens = l.key
         firstFrame = true
-        main.post { ui.previewAspect = aspect; ui.caps = caps; ui.ready = true }
+        main.post { ui.previewAspect = aspect; ui.lens?.let { ui.caps = capsOf(it) }; ui.ready = true }
         startPreviewLocked()
     }
 
@@ -696,6 +760,7 @@ class CameraEngine(private val app: Context) {
         rawReader?.close(); rawReader = null
     }
 
+    @SuppressLint("MissingPermission") // only reached from reopen(), which checks it
     private suspend fun openDevice(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
@@ -704,19 +769,28 @@ class CameraEngine(private val app: Context) {
             override fun onDisconnected(d: CameraDevice) {
                 d.close()
                 if (cont.isActive) cont.resumeWithException(CameraAccessException(CameraAccessException.CAMERA_DISCONNECTED))
-                else lost()
+                else lost(d)
             }
             override fun onError(d: CameraDevice, error: Int) {
                 d.close()
                 if (cont.isActive) cont.resumeWithException(IllegalStateException("Camera error $error"))
-                else lost()
+                else lost(d)
             }
         }, handler)
     }
 
-    private fun lost() {
-        toast("The camera was interrupted. Reopen the app to continue.")
-        scope.launch { mutex.withLock { closeLocked() } }
+    /**
+     * Only the camera in use counts: a late callback from one that failed to open (or was already
+     * closed) must not close the camera that replaced it.
+     */
+    private fun lost(d: CameraDevice) {
+        scope.launch {
+            mutex.withLock {
+                if (device !== d) return@withLock
+                toast("The camera was interrupted. Reopen the app to continue.")
+                closeLocked()
+            }
+        }
     }
 
     private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>, physicalId: String?): CameraCaptureSession =
@@ -741,15 +815,17 @@ class CameraEngine(private val app: Context) {
         previewSurface?.release(); previewSurface = null
         recorderSurface?.release(); recorderSurface = null
         openLens = null
-        main.post { ui.ready = false }
+        openCameraId = null
+        softNow = 1f
+        softAsked = 1f
+        softSamples = 0
+        main.post { ui.ready = false; ui.softZoom = 1f }
     }
 
     // ------------------------------------------------------------------ requests
 
     private fun requestPreview() {
-        if (previewPending) return
-        previewPending = true
-        scope.launch { mutex.withLock { previewPending = false; startPreviewLocked() } }
+        previewSignal.trySend(Unit)
     }
 
     private fun startPreviewLocked() {
@@ -799,9 +875,17 @@ class CameraEngine(private val app: Context) {
                 val e = lastExposure
                 val active = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 val focal = res.get(CaptureResult.LENS_FOCAL_LENGTH) ?: 0f
-                main.post { ui.liveIso = i; ui.liveExposure = e; ui.activeSensor = active; ui.liveFocal = focal }
+                // ISO and shutter speed change all the time and are only shown in Pro
+                val exposureShown = ui.mode == Mode.PRO && (i != ui.liveIso || e != ui.liveExposure)
+                if (exposureShown || active != ui.activeSensor || focal != ui.liveFocal) {
+                    main.post {
+                        if (ui.mode == Mode.PRO) { ui.liveIso = i; ui.liveExposure = e }
+                        ui.activeSensor = active
+                        ui.liveFocal = focal
+                    }
+                }
             }
-            if (afRegion != null) {
+            if (afRegion != null && !ui.focusLocked) {
                 val st = res.get(CaptureResult.CONTROL_AF_STATE)
                 if (st == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED || st == CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
                     main.post { ui.focusLocked = true }
@@ -888,9 +972,13 @@ class CameraEngine(private val app: Context) {
         b.set(CaptureRequest.CONTROL_AWB_MODE, if (awb in caps.awbModes) awb else CameraMetadata.CONTROL_AWB_MODE_AUTO)
 
         // ---- Zoom
-        val z = currentZoom()
         val zr = l.zoomRatio
-        val total = (zr ?: 1f) * z
+        val total = requestValue(l)
+        b.setTag(total)
+        if (still) lastStillZoom = total else if (total != lastPreviewZoom) {
+            lastPreviewZoom = total
+            Log.d("PureCamZoom", "camera ${l.openId}: request $total for ${zoomNow}x")
+        }
         if (zr != null && isLogical(l) && Build.VERSION.SDK_INT >= 30) {
             // A real multi-camera: the phone switches modules itself
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, total.coerceIn(caps.minZoom, caps.maxZoom))
@@ -972,6 +1060,10 @@ class CameraEngine(private val app: Context) {
         }
     }
 
+    /** The zoom value to ask of the camera opened as [open]. */
+    private fun requestValue(open: Lens) =
+        ZoomModel.request(ZoomLens(open.key, open.openId, open.front, open.ratio, open.zoomRatio), zoomNow)
+
     private fun fpsRange(ch: CameraCharacteristics, fps: Int): Range<Int>? {
         val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
         return ranges.firstOrNull { it.lower == fps && it.upper == fps }
@@ -989,20 +1081,24 @@ class CameraEngine(private val app: Context) {
 
     // ------------------------------------------------------------------ photo capture
 
-    private suspend fun captureLocked() {
-        val dev = device ?: return
-        val s = session ?: return
-        val l = openLens ?: return
-        val rr = rawReader
+    /**
+     * Takes the picture while holding the camera and returns the rest of the work (effects, merge,
+     * saving), which the caller runs after letting the camera go. Null when nothing was captured.
+     */
+    private suspend fun captureLocked(): (suspend () -> Unit)? {
+        val dev = device ?: return null
+        val s = session ?: return null
+        val l = openLens ?: return null
+        val selected = ui.lens ?: l
         val caps = capsOf(l)
+        // The DNG is only saved when the selected zoom button offers RAW
+        val rr = rawReader.takeIf { ui.raw && capsOf(selected).raw }
         // Auto flash only counts as a flash shot when the scene is dark enough to fire it
         val flashFires = caps.flash && (ui.flash == Flash.ON ||
             (ui.flash == Flash.AUTO && !manualExposureActive(caps) && lastAeState == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED))
-        if (yuvReader != null || ui.clean) {
-            burstLocked(dev, s, l, caps, flashFires)
-            return
-        }
-        val jr = jpegReader ?: return
+        if (yuvReader != null || ui.clean) return burstLocked(dev, s, l, rr, caps, flashFires)
+
+        val jr = jpegReader ?: return null
         main.post { ui.capturing = true }
         val usesFlash = caps.flash && !manualExposureActive(caps) && (ui.flash == Flash.AUTO || ui.flash == Flash.ON)
         var jpegImg: Image? = null
@@ -1022,8 +1118,9 @@ class CameraEngine(private val app: Context) {
             b.addTarget(jr.surface)
             rr?.let { b.addTarget(it.surface) }
             applyCommon(b, still = true)
+            val request = b.build()
             val playSound = ui.sound
-            s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+            s.capture(request, object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                     if (playSound) sound.play(MediaActionSound.SHUTTER_CLICK)
                     main.post { ui.shutterBlink++ }
@@ -1041,71 +1138,98 @@ class CameraEngine(private val app: Context) {
             if (rr != null) rawImg = withTimeoutOrNull(10_000) { rawD.await() }
 
             val buf = jpegImg.planes[0].buffer
-            var bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+            val captured = ByteArray(buf.remaining()).also { buf.get(it) }
             jpegImg.close(); jpegImg = null
 
             // Looks and Portrait blur are applied off the camera thread
             val portrait = ui.mode == Mode.PORTRAIT
+            val aperture = ui.aperture
             val look = ui.look
-            val soft = ui.softZoom
-            if (portrait || look.matrix() != null || soft > 1.01f) {
-                main.post { ui.processing = true }
-                try {
-                    val res = withContext(Dispatchers.Default) {
-                        PhotoProcessor.process(app, bytes, look, if (portrait) ui.aperture else null, soft)
-                    }
-                    bytes = res.jpeg
-                    if (!res.personFound) toast("No person found, so the photo was saved without background blur")
-                } catch (e: Exception) {
-                    toast("Couldn't apply the effect; saved the plain photo")
-                } finally {
-                    main.post { ui.processing = false }
-                }
-            }
-
+            val soft = if (softMatches(l)) softNow else ignoredZoom(request, result, l)
             val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-            val rotation = sensorRotation(l)
-            val raw = rawImg
-            val finalBytes = bytes
-            val uri = withContext(Dispatchers.IO) {
-                val u = Saver.saveJpeg(app, name, finalBytes)
-                if (raw != null) {
-                    Saver.saveDng(app, name) { out ->
-                        val dng = DngCreator(l.chars, result)
+            // The RAW image belongs to the camera's reader, so it is written before the camera is released
+            rawImg?.let { saveRaw(name, l, result, it, sensorRotation(l)) }
+
+            return finish@{
+                try {
+                    var bytes = captured
+                    if (portrait || look.matrix() != null || soft > 1.01f) {
+                        main.post { ui.processing = true }
                         try {
-                            dng.setOrientation(exifOrientation(rotation))
-                            dng.writeImage(out, raw)
-                        } finally {
-                            dng.close()
+                            val res = withContext(Dispatchers.Default) {
+                                PhotoProcessor.process(app, bytes, look, if (portrait) aperture else null, soft)
+                            }
+                            bytes = res.jpeg
+                            if (!res.personFound) toast("No person found, so the photo was saved without background blur")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            toast("Couldn't apply the effect; saved the plain photo")
                         }
                     }
+                    publishPhoto(name, bytes)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    toast("Not enough memory to process the photo. Close other apps and try again.")
+                } catch (e: Exception) {
+                    toast("Photo not saved: ${e.message}")
                 }
-                u
             }
-            val thumb = withContext(Dispatchers.IO) { Saver.thumbnail(app, uri) }
-            main.post { ui.lastUri = uri; ui.lastIsVideo = false; if (thumb != null) ui.thumb = thumb }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             toast("Photo not saved: ${e.message}")
+            return null
         } finally {
             jpegImg?.close()
             rawImg?.close()
-            jr.setOnImageAvailableListener(null, null)
-            rr?.setOnImageAvailableListener(null, null)
+            runCatching { jr.setOnImageAvailableListener(null, null) }
+            runCatching { rr?.setOnImageAvailableListener(null, null) }
             if (usesFlash) startPreviewLocked()
-            main.post { ui.capturing = false }
+        }
+    }
+
+    private fun softMatches(l: Lens) = abs(softAsked - requestValue(l)) <= 0.02f * requestValue(l)
+
+    private suspend fun publishPhoto(name: String, jpeg: ByteArray) {
+        val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(app, name, jpeg) }
+        val thumb = withContext(Dispatchers.IO) { Saver.thumbnail(app, uri) }
+        main.post { ui.lastUri = uri; ui.lastIsVideo = false; if (thumb != null) ui.thumb = thumb }
+    }
+
+    private suspend fun saveRaw(name: String, l: Lens, result: TotalCaptureResult, raw: Image, rotation: Int) {
+        try {
+            withContext(Dispatchers.IO) {
+                Saver.saveDng(app, name) { out ->
+                    val dng = DngCreator(l.chars, result)
+                    try {
+                        dng.setOrientation(exifOrientation(rotation))
+                        dng.writeImage(out, raw)
+                    } finally {
+                        dng.close()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast("RAW file not saved: ${e.message}")
         }
     }
 
     /**
      * Shoots several frames with the phone's own smoothing off and merges them (see [FrameMerger]).
      * With flash only one frame is taken, because the phone fires the flash once.
+     *
+     * Frames are merged as they arrive, to keep memory low. This returns as soon as the last one has
+     * been copied out of the camera's buffers; the rest of the merge needs no camera.
      */
-    private suspend fun burstLocked(dev: CameraDevice, s: CameraCaptureSession, l: Lens, caps: LensCaps, flash: Boolean) {
+    private suspend fun burstLocked(
+        dev: CameraDevice, s: CameraCaptureSession, l: Lens, rr: ImageReader?, caps: LensCaps, flash: Boolean,
+    ): (suspend () -> Unit)? {
         val yr = yuvReader
-        val reader = yr ?: jpegReader ?: return
-        val rr = rawReader
+        val reader = yr ?: jpegReader ?: return null
         val exposure = if (manualExposureActive(caps)) (ui.exposure ?: lastExposure).coerceIn(caps.expRange) else lastExposure
         val iso = if (manualExposureActive(caps)) ui.iso ?: lastIso else lastIso
         val count = when {
@@ -1116,7 +1240,7 @@ class CameraEngine(private val app: Context) {
         val look = ui.look
         val portrait = ui.mode == Mode.PORTRAIT
         val aperture = if (portrait) ui.aperture else null
-        val softZoom = ui.softZoom
+        val previewSoft = softNow.takeIf { softMatches(l) }
         val rotation = sensorRotation(l)
         val time = Date()
         val autoExposure = !manualExposureActive(caps)
@@ -1177,89 +1301,100 @@ class CameraEngine(private val app: Context) {
 
             val waitMs = 4_000L + exposure / 1_000_000L * 2
             val t0 = SystemClock.elapsedRealtime()
-            val jpeg = withContext(Dispatchers.Default) {
-                var merger: FrameMerger? = null
-                val waiting = ArrayList<YuvFrame>()
-                val toCompare = min(3, count)
-                var got = 0
-                while (got < count) {
-                    val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
-                    val frame = try {
-                        if (yr != null) BurstPhoto.fromImage(img)
-                        else {
-                            val buf = img.planes[0].buffer
-                            BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+            val framesTaken = CompletableDeferred<Unit>()
+            val merged = scope.async(Dispatchers.Default) {
+                try {
+                    var merger: FrameMerger? = null
+                    val waiting = ArrayList<YuvFrame>()
+                    val toCompare = min(3, count)
+                    var got = 0
+                    while (got < count) {
+                        val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
+                        val frame = try {
+                            if (yr != null) BurstPhoto.fromImage(img)
+                            else {
+                                val buf = img.planes[0].buffer
+                                BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+                            }
+                        } finally {
+                            img.close()
                         }
-                    } finally {
-                        img.close()
+                        got++
+                        if (got == count) {
+                            framesTaken.complete(Unit) // the camera is free again
+                            main.post { ui.processing = true } // the phone may move again now
+                        }
+                        val m = merger
+                        if (m != null) { m.add(frame); continue }
+                        waiting += frame
+                        if (waiting.size == toCompare) {
+                            merger = startMerge(waiting)
+                            waiting.clear()
+                        }
                     }
-                    got++
-                    if (got == count) main.post { ui.processing = true } // the phone may move again now
-                    val m = merger
-                    if (m != null) { m.add(frame); continue }
-                    waiting += frame
-                    if (waiting.size == toCompare) {
-                        merger = startMerge(waiting)
-                        waiting.clear()
+                    framesTaken.complete(Unit)
+                    main.post { ui.processing = true }
+                    val m = merger ?: if (waiting.isNotEmpty()) startMerge(waiting) else error("The camera didn't deliver a picture")
+                    waiting.clear()
+                    val grain = m.noise()
+                    val used = m.averageFrames()
+                    // Natural keeps real texture and adds no sharpening; the other looks are cleaner and crisper
+                    val out = if (look.natural) m.finish(luma = 0.6f, sharpen = 0f) else m.finish(luma = 0.85f, sharpen = 0.6f)
+                    merger = null
+                    val bmp = BurstPhoto.toBitmap(out)
+                    val result = withTimeoutOrNull(2_000) { firstResult.await() }
+                    val soft = previewSoft ?: result?.let { ignoredZoom(requests[0], it, l) } ?: 1f
+                    val res = PhotoProcessor.render(app, bmp, rotation, look, aperture, soft) { ex ->
+                        if (result != null) BurstPhoto.writeExif(ex, result, l.chars, time)
                     }
+                    if (!res.personFound) toast("No person found, so the photo was saved without background blur")
+                    val info = String.format(
+                        Locale.US, "%d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, %.1f s",
+                        got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, (SystemClock.elapsedRealtime() - t0) / 1000f,
+                    )
+                    main.post { ui.lastMerge = info }
+                    res.jpeg
+                } finally {
+                    framesTaken.complete(Unit)
                 }
-                main.post { ui.processing = true }
-                val m = merger ?: if (waiting.isNotEmpty()) startMerge(waiting) else error("The camera didn't deliver a picture")
-                waiting.clear()
-                val grain = m.noise()
-                val used = m.averageFrames()
-                // Natural keeps real texture and adds no sharpening; the other looks are cleaner and crisper
-                val out = if (look.natural) m.finish(luma = 0.6f, sharpen = 0f) else m.finish(luma = 0.85f, sharpen = 0.6f)
-                merger = null
-                val bmp = BurstPhoto.toBitmap(out)
+            }
+            framesTaken.await()
+
+            val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
+            // The RAW image belongs to the camera's reader, so it is written before the camera is released
+            if (rr != null) {
+                rawImg = withTimeoutOrNull(10_000) { rawD.await() }
                 val result = withTimeoutOrNull(2_000) { firstResult.await() }
-                val res = PhotoProcessor.render(app, bmp, rotation, look, aperture, softZoom) { ex ->
-                    if (result != null) BurstPhoto.writeExif(ex, result, l.chars, time)
-                }
-                if (!res.personFound) toast("No person found, so the photo was saved without background blur")
-                val info = String.format(
-                    Locale.US, "%d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, %.1f s",
-                    got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, (SystemClock.elapsedRealtime() - t0) / 1000f,
-                )
-                main.post { ui.lastMerge = info }
-                res.jpeg
+                val raw = rawImg
+                if (raw != null && result != null) saveRaw(name, l, result, raw, rotation)
             }
 
-            if (rr != null) rawImg = withTimeoutOrNull(10_000) { rawD.await() }
-            val raw = rawImg
-            val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
-            val uri = withContext(Dispatchers.IO) {
-                val u = Saver.saveJpeg(app, name, jpeg)
-                if (raw != null && firstResult.isCompleted) {
-                    val result = firstResult.await()
-                    Saver.saveDng(app, name) { out ->
-                        val dng = DngCreator(l.chars, result)
-                        try {
-                            dng.setOrientation(exifOrientation(rotation))
-                            dng.writeImage(out, raw)
-                        } finally {
-                            dng.close()
-                        }
-                    }
+            return finish@{
+                try {
+                    publishPhoto(name, merged.await())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
+                } catch (e: Exception) {
+                    toast("Photo not saved: ${e.message}")
                 }
-                u
             }
-            val thumb = withContext(Dispatchers.IO) { Saver.thumbnail(app, uri) }
-            main.post { ui.lastUri = uri; ui.lastIsVideo = false; if (thumb != null) ui.thumb = thumb }
         } catch (e: CancellationException) {
             throw e
         } catch (e: OutOfMemoryError) {
             toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
+            return null
         } catch (e: Exception) {
             toast("Photo not saved: ${e.message}")
+            return null
         } finally {
-            reader.setOnImageAvailableListener(null, null)
-            rr?.setOnImageAvailableListener(null, null)
+            runCatching { reader.setOnImageAvailableListener(null, null) }
+            runCatching { rr?.setOnImageAvailableListener(null, null) }
             images.close()
             while (true) { (images.tryReceive().getOrNull() ?: break).close() }
             rawImg?.close()
             if (precapture) startPreviewLocked()
-            main.post { ui.processing = false; ui.capturing = false }
         }
     }
 
@@ -1299,8 +1434,16 @@ class CameraEngine(private val app: Context) {
     // ------------------------------------------------------------------ video recording
 
     private fun toggleRecording() {
-        if (!ui.ready) return
-        scope.launch { mutex.withLock { if (recorder != null) stopRecordingLocked() else startRecordingLocked() } }
+        // A double press must not start and immediately stop a recording
+        if (!ui.ready || !toggling.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                mutex.withLock { if (recorder != null) stopRecordingLocked() else startRecordingLocked() }
+                delay(500)
+            } finally {
+                toggling.set(false)
+            }
+        }
     }
 
     private fun bitrate(): Int {
@@ -1349,6 +1492,17 @@ class CameraEngine(private val app: Context) {
             uri = created.first
             pfd = created.second
             val rec = createRecorder(surf, created.second.fileDescriptor, null, audio, sensorRotation(l))
+            // e.g. storage full: without this the recording stops silently
+            rec.setOnErrorListener { _, what, _ ->
+                scope.launch {
+                    mutex.withLock {
+                        if (recorder === rec) {
+                            stopRecordingLocked()
+                            toast("Recording stopped by the phone (error $what). Check free storage.")
+                        }
+                    }
+                }
+            }
             rec.prepare()
             recorder = rec
             recordUri = uri
@@ -1395,7 +1549,10 @@ class CameraEngine(private val app: Context) {
 
     // ------------------------------------------------------------------ helpers
 
-    private fun capsOf(l: Lens): LensCaps {
+    /** Characteristics never change, so each lens is read once (frame rates depend on the resolution). */
+    private fun capsOf(l: Lens): LensCaps = capsCache.getOrPut("${l.key}|${ui.videoRes}") { readCaps(l) }
+
+    private fun readCaps(l: Lens): LensCaps {
         val ch = l.chars
         val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val manual = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in caps
@@ -1452,8 +1609,7 @@ class CameraEngine(private val app: Context) {
             270 -> 1f - ny to x
             else -> x to ny
         }
-        val z = currentZoom()
-        val totalZ = (l.zoomRatio ?: 1f) * z
+        val totalZ = requestValue(l)
         val crop = if (!(l.zoomRatio != null && isLogical(l)) && l.physicalId == null && totalZ > 1.001f) cropRect(l, totalZ)
         else l.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.let { Rect(0, 0, it.width(), it.height()) } ?: Rect(0, 0, 1, 1)
         val half = (min(crop.width(), crop.height()) * 0.07f).roundToInt().coerceAtLeast(10)
@@ -1499,6 +1655,7 @@ class CameraEngine(private val app: Context) {
     }
 
     private companion object {
+        private const val BUSY = "Camera is busy. Close other camera apps and try again."
         /** Most frames merged into one photo. */
         const val MAX_BURST = 8
     }

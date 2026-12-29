@@ -23,6 +23,9 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace
 

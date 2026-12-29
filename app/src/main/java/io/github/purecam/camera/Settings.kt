@@ -11,14 +11,14 @@ enum class Mode(val label: String) {
 }
 
 enum class VideoProfile(val short: String, val title: String, val detail: String) {
-    STANDARD("STD", "Standard", "Ready to upload to YouTube or share: stabilised, clean, natural contrast."),
-    NATURAL("NAT", "Natural", "Processing off: no noise reduction, no sharpening, no stabilisation crop."),
-    LOG("LOG", "PureLog", "Flat, low-contrast log curve that keeps highlight and shadow detail for colour grading. Apply the PureLog LUT in your editor."),
+    STANDARD("STD", "Standard", "Stabilised, clean, ready to share."),
+    NATURAL("NAT", "Natural", "Processing off: no noise reduction or sharpening."),
+    LOG("LOG", "PureLog", "Flat log curve for grading. Apply the PureLog LUT when editing."),
 }
 
 enum class Codec(val title: String, val detail: String) {
     H264("H.264", "Plays everywhere"),
-    HEVC("HEVC (H.265)", "About 40% smaller files; YouTube accepts it"),
+    HEVC("HEVC (H.265)", "About 30% smaller files"),
 }
 
 class Settings(context: Context) {

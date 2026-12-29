@@ -85,7 +85,12 @@ object LensCatalog {
         }
 
         // Several IDs can point at the same sensor: keep the most direct way of opening it.
-        val unique = found.groupBy { it.dedupeKey }.values.map { g -> g.maxBy { it.priority }.lens }
+        val unique = found.groupBy { it.dedupeKey }.values.map { g ->
+            val best = g.maxBy { it.priority }.lens
+            // A hidden ID can be refused on open; remember the public camera for the same sensor
+            val public = g.filter { it.lens.openId in listed && it.lens.physicalId == null }.maxByOrNull { it.priority }
+            if (best.openId !in listed && public != null) best.copy(fallback = public.lens) else best
+        }
         val back = label(unique.filter { !it.front })
         val front = label(unique.filter { it.front })
         val mainEquiv = back.minByOrNull { abs(it.ratio - 1f) }?.equivMm ?: 26f
@@ -164,7 +169,7 @@ object LensCatalog {
         val main = lenses.minBy { abs(it.equivMm - 26f) }
         return lenses.map { l ->
             val r = l.equivMm / main.equivMm
-            l.copy(ratio = r, label = format(r))
+            l.copy(ratio = r, label = format(r), fallback = l.fallback?.copy(ratio = r, label = format(r)))
         }.sortedBy { it.ratio }
     }
 

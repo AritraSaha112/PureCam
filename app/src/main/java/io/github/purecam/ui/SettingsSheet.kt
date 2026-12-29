@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
@@ -52,97 +53,73 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
     if (showReport) DiagnosticsDialog(engine) { showReport = false }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF16181C),
+        containerColor = Surface1,
     ) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            Header("Photos")
-            Note(
-                "Pick a look with the ✦ button above the viewfinder. Natural keeps true texture and colour with no sharpening. " +
-                    "The other looks are crisper and add a colour grade you see live.",
-            )
+            Header("Photo")
             Toggle(
-                "Clean photos (merge several frames)",
-                "Takes 3 to 8 quick frames and combines them to remove grain while keeping detail. Hold still until \"Processing\" appears. Off = one frame, with all its grain in Natural.",
+                "Clean photos",
+                "Merges 3 to 8 frames to remove grain. Hold still while it shoots.",
                 ui.clean, engine::setClean,
             )
             Toggle(
-                "Correct ultra-wide distortion in Natural",
-                "Straightens the curved edges of the ultra-wide lens. Off = untouched optics. The other looks always correct it.",
+                "Straighten ultra-wide in Natural",
+                "Other looks always correct the curved edges.",
                 ui.uwCorrection, engine::setUwCorrection,
             )
             Toggle(
-                "Also save RAW (DNG)",
-                if (ui.caps.raw) "Saves the untouched sensor data next to each JPEG for Lightroom or Snapseed (about 24 MB each). Not used in Portrait."
-                else "This lens doesn't offer RAW to apps.",
+                "Save RAW (DNG) as well",
+                if (ui.caps.raw) "About 24 MB per photo. Not used in Portrait." else "Not available on this lens.",
                 ui.raw, engine::setRaw, enabled = ui.caps.raw,
             )
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Divider()
             Header("Video")
             VideoProfile.entries.forEach { p ->
                 Choice(p.title, p.detail, ui.videoProfile == p, enabled = p != VideoProfile.LOG || ui.caps.log) { engine.setVideoProfile(p) }
             }
-            Note(
-                "PureLog looks grey and flat on purpose. In DaVinci Resolve, CapCut or Premiere, apply the LUT " +
-                    "\"PureLog_to_Rec709.cube\" from the PureCam GitHub page, then grade. For YouTube without editing, use Standard.",
-            )
+            Header("Codec")
             Codec.entries.forEach { c ->
-                Choice("Codec: ${c.title}", c.detail, ui.codec == c) { engine.setCodec(c) }
+                Choice(c.title, c.detail, ui.codec == c) { engine.setCodec(c) }
             }
-            Toggle(
-                "Video stabilisation",
-                "Electronic stabilisation for smooth handheld shots (crops slightly). Optical stabilisation is always on.",
-                ui.stabilization, engine::setStabilization,
-            )
+            Toggle("Stabilisation", "Electronic; crops slightly.", ui.stabilization, engine::setStabilization)
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+            Divider()
             Header("Shooting")
-            Toggle("Grid lines", "Rule-of-thirds guide on the viewfinder.", ui.grid, engine::setGrid)
-            Toggle("Volume keys take photos / start video", "Press either volume key.", ui.volumeShutter, engine::setVolumeShutter)
+            Toggle("Grid lines", null, ui.grid, engine::setGrid)
+            Toggle("Volume keys as shutter", null, ui.volumeShutter, engine::setVolumeShutter)
             Toggle("Shutter sounds", null, ui.sound, engine::setSound)
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-            Header("Lenses found on this phone")
-            val all = (ui.photoLenses + ui.videoLenses).distinctBy { it.key }
-            all.forEach { l ->
-                val blocked = l.key in ui.blocked
-                Text(
-                    (if (blocked) "✕ " else "• ") + l.description + if (blocked) " · not usable by apps" else "",
-                    Modifier.padding(horizontal = 24.dp, vertical = 3.dp),
-                    color = Color.White.copy(alpha = if (blocked) 0.4f else 0.8f),
-                    fontSize = 13.sp,
-                )
-            }
-            ui.activeSensor?.let { Note("Sensor in use right now: camera ID $it") }
+            Divider()
+            Header("About")
             ListItem(
                 modifier = Modifier.clickable { showReport = true },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                headlineContent = { Text("Camera diagnostics", color = Amber) },
-                supportingContent = {
-                    Text(
-                        "Lists every camera the phone reveals to apps. Copy or share it to help add a missing lens.",
-                        color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp,
-                    )
-                },
+                headlineContent = { Text("Camera diagnostics") },
+                supportingContent = { Text("Lenses and sensors this phone offers to apps.", color = Dim, style = CaptionStyle) },
             )
-            Note("Photos and videos are saved in Gallery › DCIM › PureCam.")
+            Note("Saved to Gallery › DCIM › PureCam.")
         }
     }
 }
+
+@Composable
+private fun Divider() = HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
 @Composable
 private fun Header(text: String) {
     Text(
         text.uppercase(),
         Modifier.padding(start = 24.dp, top = 16.dp, bottom = 4.dp),
-        color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp,
+        color = Dim, style = TinyStyle, letterSpacing = 1.sp,
     )
 }
 
 @Composable
 private fun Note(text: String) {
-    Text(text, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+    Text(text, Modifier.padding(horizontal = 24.dp, vertical = 6.dp), color = Dim, style = CaptionStyle)
 }
 
 @Composable
@@ -150,7 +127,7 @@ private fun Toggle(title: String, subtitle: String?, checked: Boolean, onChange:
     ListItem(
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(title, color = Color.White.copy(alpha = if (enabled) 1f else 0.4f)) },
-        supportingContent = subtitle?.let { { Text(it, color = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f), fontSize = 13.sp) } },
+        supportingContent = subtitle?.let { { Text(it, color = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f), style = CaptionStyle) } },
         trailingContent = {
             Switch(
                 checked = checked && enabled,
@@ -171,7 +148,7 @@ private fun Choice(title: String, subtitle: String, selected: Boolean, enabled: 
             RadioButton(selected = selected, onClick = null, enabled = enabled, colors = RadioButtonDefaults.colors(selectedColor = Amber))
         },
         headlineContent = { Text(title, color = Color.White.copy(alpha = if (enabled) 1f else 0.4f)) },
-        supportingContent = { Text(subtitle, color = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f), fontSize = 13.sp) },
+        supportingContent = { Text(subtitle, color = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f), style = CaptionStyle) },
     )
 }
 
