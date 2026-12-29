@@ -31,6 +31,12 @@ def find(name):
 
 def tap(name, wait=2.0):
     for _ in range(10):
+        # another app's "isn't responding" dialog; ours is left to fail the run
+        screen = nodes().replace("&apos;", "'")
+        if "isn't responding" in screen and "PureCam isn't" not in screen:
+            wait_button = find("Wait")
+            if wait_button:
+                adb("shell", "input", "tap", str(wait_button[0]), str(wait_button[1]))
         p = find(name)
         if p:
             adb("shell", "input", "tap", str(p[0]), str(p[1]))

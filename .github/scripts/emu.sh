@@ -11,7 +11,12 @@ adb shell wm density 450
 adb shell settings put global stay_on_while_plugged_in 7
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell input keyevent 82
-sleep 5
+# A software-rendered emulator can report its own launcher as not responding and cover the app.
+# Hide those dialogs (a PureCam ANR or crash is still found in logcat below) and let boot settle.
+adb shell settings put global hide_error_dialogs 1
+adb shell pm disable-user --user 0 com.google.android.googlequicksearchbox >/dev/null || true
+adb shell input keyevent HOME
+sleep 45
 
 step "release (shrunk) build smoke test"
 adb install -r apk/release-x86_64.apk >/dev/null || fail=1

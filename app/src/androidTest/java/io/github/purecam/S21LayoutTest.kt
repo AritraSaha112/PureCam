@@ -148,7 +148,16 @@ class S21LayoutTest : Harness() {
     @Test fun zoomStaysLiveWhileAPhotoIsProcessed() {
         zoomTo("2×", 2f)
         val before = ui.lastUri
+        val zoomButton = bounds("Zoom 2×")
+        val flip = bounds("Switch camera")
         shutter()
+        waitFor("frames being taken", 20_000) { ui.capturing || ui.lastUri != before }
+        SystemClock.sleep(100)
+        capture("s21_hold_still")
+        note("hold still screenshot: frames still being taken after it=${ui.capturing && !ui.processing}")
+        // the hint takes the mode row's place without moving anything
+        assertEquals(zoomButton, bounds("Zoom 2×"))
+        assertEquals(flip, bounds("Switch camera"))
         waitFor("processing", 60_000) { ui.processing || ui.lastUri != before }
         val wasProcessing = ui.processing
         onMain { engine.tapZoom(1f) }

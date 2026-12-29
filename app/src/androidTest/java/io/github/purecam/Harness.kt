@@ -71,8 +71,22 @@ abstract class Harness {
         }
     }
 
+    /** A slow emulator can put up another app's "isn't responding" dialog. Ours must still fail the test. */
+    private fun dismissForeignDialog() {
+        val title = device.findObject(By.textContains("isn't responding")) ?: return
+        assertTrue("PureCam stopped responding", !title.text.contains("PureCam"))
+        note("dismissed a system dialog: ${title.text}")
+        device.findObject(By.res("android", "aerr_wait"))?.click()
+        SystemClock.sleep(500)
+    }
+
     fun find(selector: BySelector): UiObject2 {
-        val o = device.wait(Until.findObject(selector), 10_000)
+        dismissForeignDialog()
+        var o = device.wait(Until.findObject(selector), 10_000)
+        if (o == null) {
+            dismissForeignDialog()
+            o = device.wait(Until.findObject(selector), 5_000)
+        }
         assertNotNull("not on screen: $selector", o)
         return o
     }
@@ -98,7 +112,10 @@ abstract class Harness {
         SystemClock.sleep(250)
     }
     fun tapText(text: String) { find(By.text(text)).click(); SystemClock.sleep(250) }
-    fun shot(name: String) { SystemClock.sleep(350); device.takeScreenshot(File(dir, "$name$tag.png")) }
+    fun shot(name: String) { SystemClock.sleep(350); dismissForeignDialog(); capture(name) }
+
+    /** A screenshot right now, for states that do not last. */
+    fun capture(name: String) { device.takeScreenshot(File(dir, "$name$tag.png")) }
 
     /** Taps a zoom button and checks what the camera was actually asked for. */
     fun zoom(label: String, z: Float) {
