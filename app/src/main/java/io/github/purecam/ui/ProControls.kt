@@ -2,7 +2,9 @@ package io.github.purecam.ui
 
 import android.hardware.camera2.CameraMetadata
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,16 +14,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.purecam.camera.CameraEngine
 import java.util.Locale
 import kotlin.math.abs
@@ -73,48 +72,43 @@ private fun formatFocus(d: Float) = if (d <= 0.01f) "∞" else {
 fun ProChips(engine: CameraEngine, selected: ProControl?, onSelect: (ProControl) -> Unit) {
     val controls = availableControls(engine)
     if (controls.isEmpty()) {
-        Text("This lens has no manual controls", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+        Readout("This lens has no manual controls")
         return
     }
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         controls.forEach { p ->
             val active = p == selected
+            val value = valueText(engine, p)
             Column(
                 Modifier
+                    .widthIn(min = 56.dp)
+                    .heightIn(min = Touch)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) Amber.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
-                    .clickable { onSelect(p) }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                    .background(Scrim)
+                    .selectable(selected = active) { onSelect(p) }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Text(p.title, color = if (active) Amber else Color.White.copy(alpha = 0.7f), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Text(valueText(engine, p), color = if (active) Amber else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(p.title, color = if (active) Amber else Dim, style = TinyStyle, maxLines = 1)
+                Text(value, color = if (active) Amber else Color.White, style = LabelStyle, maxLines = 1)
             }
         }
     }
 }
 
-/** Slider panel drawn over the bottom of the viewfinder for the selected Pro control. */
+/** Slider panel for the selected Pro control. */
 @Composable
-fun ProSliderOverlay(engine: CameraEngine, control: ProControl?, modifier: Modifier) {
+fun ProSliderPanel(engine: CameraEngine, control: ProControl?) {
     val ui = engine.ui
     if (!ui.pro || control == null || control !in availableControls(engine)) return
     val caps = ui.caps
-    Column(
-        modifier
-            .fillMaxWidth()
-            .background(PanelBg)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
+    Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "${control.title}  ${valueText(engine, control)}",
-                Modifier.weight(1f),
-                color = Color.White, fontWeight = FontWeight.SemiBold,
-            )
+            Text("${control.title}  ${valueText(engine, control)}", Modifier.weight(1f), color = Color.White, style = LabelStyle)
             if (control != ProControl.WB) {
                 val isAuto = when (control) {
                     ProControl.ISO -> ui.iso == null
@@ -122,25 +116,17 @@ fun ProSliderOverlay(engine: CameraEngine, control: ProControl?, modifier: Modif
                     ProControl.FOCUS -> ui.focus == null
                     else -> ui.ev == 0
                 }
-                Text(
-                    if (control == ProControl.EV) "RESET" else "AUTO",
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (isAuto) Amber else Color.White.copy(alpha = 0.15f))
-                        .clickable {
-                            when (control) {
-                                ProControl.ISO -> engine.setIso(null)
-                                ProControl.SHUTTER -> engine.setExposure(null)
-                                ProControl.FOCUS -> engine.setFocus(null)
-                                else -> engine.setEv(0)
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    color = if (isAuto) Color.Black else Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                )
+                Chip(if (control == ProControl.EV) "Reset" else "Auto", active = isAuto) {
+                    when (control) {
+                        ProControl.ISO -> engine.setIso(null)
+                        ProControl.SHUTTER -> engine.setExposure(null)
+                        ProControl.FOCUS -> engine.setFocus(null)
+                        else -> engine.setEv(0)
+                    }
+                }
             }
         }
-        val colors = SliderDefaults.colors(thumbColor = Amber, activeTrackColor = Amber, inactiveTrackColor = Color.White.copy(alpha = 0.3f))
+        val colors = sliderColors()
         when (control) {
             ProControl.ISO -> {
                 val stops = (ISO_STOPS.filter { it in caps.isoRange } + caps.isoRange.first + caps.isoRange.last).distinct().sorted()
@@ -162,8 +148,8 @@ fun ProSliderOverlay(engine: CameraEngine, control: ProControl?, modifier: Modif
                     colors = colors,
                 )
                 Row(Modifier.fillMaxWidth()) {
-                    Text("∞ far", Modifier.weight(1f), color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
-                    Text("near", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+                    Text("∞ far", Modifier.weight(1f), color = Dim, style = TinyStyle)
+                    Text("near", color = Dim, style = TinyStyle)
                 }
             }
             ProControl.EV -> {
@@ -172,28 +158,17 @@ fun ProSliderOverlay(engine: CameraEngine, control: ProControl?, modifier: Modif
             }
             ProControl.WB -> {
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                    Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     WB_OPTIONS.filter { it.first in caps.awbModes }.forEach { (mode, label) ->
-                        val sel = ui.awb == mode
-                        Text(
-                            label,
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (sel) Amber else Color.White.copy(alpha = 0.15f))
-                                .clickable { engine.setAwb(mode) }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            color = if (sel) Color.Black else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        )
+                        Chip(label, active = ui.awb == mode) { engine.setAwb(mode) }
                     }
                 }
             }
         }
     }
 }
-
-private val PanelBg = Color.Black.copy(alpha = 0.55f)
 
 @Composable
 private fun StepSlider(count: Int, index: Int, colors: androidx.compose.material3.SliderColors, onIndex: (Int) -> Unit) {

@@ -1,0 +1,232 @@
+package io.github.purecam.ui
+
+import android.graphics.Bitmap
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import io.github.purecam.camera.CameraEngine
+import io.github.purecam.camera.Mode
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** The live picture with everything drawn on it: gestures, grid, focus ring, countdown. */
+@Composable
+fun Viewfinder(
+    engine: CameraEngine,
+    rot: () -> Float,
+    snapshot: () -> ImageBitmap?,
+    snapshotAlpha: () -> Float,
+    onView: (TextureView) -> Unit,
+    onSwipe: (Int) -> Unit,
+    modifier: Modifier,
+) {
+    val ui = engine.ui
+    val swipe by rememberUpdatedState(onSwipe)
+    Box(modifier.fillMaxWidth().aspectRatio(ui.previewAspect).clipToBounds()) {
+        // If the phone ignores a zoom request, PureCam scales the viewfinder itself (and crops the saved photo)
+        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = ui.softZoom; scaleY = ui.softZoom }) {
+            CameraTexture(engine, onView)
+        }
+        ReopenStill(snapshot, snapshotAlpha)
+        Box(
+            Modifier.fillMaxSize().semantics { contentDescription = "Viewfinder" }.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var pan = Offset.Zero
+                    var multi = false
+                    var swiped = false
+                    do {
+                        val ev = awaitPointerEvent()
+                        val pressed = ev.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            multi = true
+                            val z = ev.calculateZoom()
+                            if (z != 1f) engine.pinch(z)
+                            ev.changes.forEach { it.consume() }
+                        } else if (!multi && !swiped) {
+                            pan += ev.calculatePan()
+                            if (abs(pan.x) > 56.dp.toPx() && abs(pan.x) > 2 * abs(pan.y)) {
+                                swiped = true
+                                swipe(if (pan.x < 0) 1 else -1)
+                            }
+                        }
+                    } while (ev.changes.any { it.pressed })
+                    if (!multi && !swiped && pan.getDistance() < viewConfiguration.touchSlop) {
+                        engine.tapFocus(down.position.x / size.width, down.position.y / size.height)
+                    }
+                }
+            },
+        )
+        if (ui.grid) GridOverlay()
+        FocusRing(ui.focusPoint, ui.focusLocked)
+        ShutterBlink(ui.shutterBlink)
+        if (ui.pro) ExposureReadout(engine, Modifier.align(Alignment.TopStart).padding(8.dp))
+        Countdown(engine, rot, Modifier.align(Alignment.Center))
+        if (!ui.ready && snapshot() == null) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp), color = Color.White, strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+private fun CameraTexture(engine: CameraEngine, onView: (TextureView) -> Unit) {
+    val ui = engine.ui
+    val look = if (ui.mode == Mode.VIDEO) null else ui.look
+    // Live preview of the selected look (the same colour grade is applied to the saved photo)
+    val paint = remember(look) { look?.matrix()?.let { m -> Paint().apply { colorFilter = ColorMatrixColorFilter(m) } } }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { c ->
+            TextureView(c).apply {
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = engine.onSurfaceAvailable(st)
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        engine.onSurfaceDestroyed(st)
+                        return false
+                    }
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                }
+                onView(this)
+            }
+        },
+        update = { it.setLayerPaint(paint) },
+    )
+}
+
+@Composable
+private fun ReopenStill(snapshot: () -> ImageBitmap?, alpha: () -> Float) {
+    val still = snapshot() ?: return
+    Canvas(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha() }) {
+        // centre-crop into the (possibly differently shaped) viewfinder
+        val scale = max(size.width / still.width, size.height / still.height)
+        val w = (still.width * scale).roundToInt()
+        val h = (still.height * scale).roundToInt()
+        drawImage(
+            still,
+            dstOffset = androidx.compose.ui.unit.IntOffset(((size.width - w) / 2).roundToInt(), ((size.height - h) / 2).roundToInt()),
+            dstSize = IntSize(w, h),
+        )
+        drawRect(Color.Black.copy(alpha = 0.25f))
+    }
+}
+
+/** Two box-blur passes on a very small bitmap. */
+fun blurSmall(src: Bitmap): ImageBitmap {
+    val w = src.width
+    val h = src.height
+    var px = IntArray(w * h).also { src.getPixels(it, 0, w, 0, 0, w, h) }
+    repeat(2) {
+        val out = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            var r = 0
+            var g = 0
+            var b = 0
+            for (dy in -1..1) for (dx in -1..1) {
+                val c = px[(y + dy).coerceIn(0, h - 1) * w + (x + dx).coerceIn(0, w - 1)]
+                r += (c shr 16) and 255; g += (c shr 8) and 255; b += c and 255
+            }
+            out[y * w + x] = (255 shl 24) or ((r / 9) shl 16) or ((g / 9) shl 8) or (b / 9)
+        }
+        px = out
+    }
+    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+}
+
+@Composable
+private fun GridOverlay() {
+    Canvas(Modifier.fillMaxSize()) {
+        val c = Color.White.copy(alpha = 0.3f)
+        val stroke = 0.75.dp.toPx()
+        for (i in 1..2) {
+            val x = size.width * i / 3
+            val y = size.height * i / 3
+            drawLine(c, Offset(x, 0f), Offset(x, size.height), stroke)
+            drawLine(c, Offset(0f, y), Offset(size.width, y), stroke)
+        }
+    }
+}
+
+@Composable
+private fun FocusRing(point: Offset?, locked: Boolean) {
+    if (point == null) return
+    val scale = remember(point) { Animatable(1.4f) }
+    LaunchedEffect(point) { scale.animateTo(1f, tween(200)) }
+    Canvas(Modifier.fillMaxSize()) {
+        val c = Offset(point.x * size.width, point.y * size.height)
+        val s = 32.dp.toPx() * scale.value
+        drawRoundRect(
+            if (locked) Amber else Color.White,
+            topLeft = Offset(c.x - s, c.y - s),
+            size = Size(2 * s, 2 * s),
+            cornerRadius = CornerRadius(8.dp.toPx()),
+            style = Stroke(1.5.dp.toPx()),
+        )
+    }
+}
+
+@Composable
+private fun ShutterBlink(trigger: Int) {
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(trigger) {
+        if (trigger == 0) return@LaunchedEffect
+        alpha.snapTo(0.85f)
+        alpha.animateTo(0f, tween(180))
+    }
+    Box(Modifier.fillMaxSize().drawBehind { if (alpha.value > 0f) drawRect(Color.Black, alpha = alpha.value) })
+}
+
+@Composable
+private fun ExposureReadout(engine: CameraEngine, modifier: Modifier) {
+    val ui = engine.ui
+    if (ui.liveIso <= 0) return
+    Readout("ISO ${ui.liveIso} · ${formatShutter(ui.liveExposure)}", modifier)
+}
+
+@Composable
+private fun Countdown(engine: CameraEngine, rot: () -> Float, modifier: Modifier) {
+    val n = engine.ui.countdown
+    if (n > 0) Text("$n", modifier.turn(rot), color = Color.White, fontSize = 96.sp)
+}

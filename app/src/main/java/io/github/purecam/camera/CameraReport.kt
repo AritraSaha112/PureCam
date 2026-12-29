@@ -60,6 +60,7 @@ object CameraReport {
         sb.appendLine()
         sb.appendLine("Lens buttons built from this:")
         (ui.photoLenses + ui.videoLenses).distinctBy { it.key }.forEach { sb.appendLine(" - ${it.description}") }
+        ui.activeSensor?.let { sb.appendLine("Sensor in use: camera ID $it") }
         if (ui.blocked.isNotEmpty()) sb.appendLine("Refused when opening: ${ui.blocked}")
         ui.lens?.let { l ->
             sb.appendLine(String.format(Locale.US, "Current: %s, zoom %.2f, reported focal length %.2f mm", l.description, ui.zoom, ui.liveFocal))
