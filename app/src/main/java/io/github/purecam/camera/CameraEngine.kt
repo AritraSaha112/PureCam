@@ -586,14 +586,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     throw e
                 } catch (e: Exception) {
                     closeLocked()
-                    // A hidden ID that "disconnects" on open is refused for good, not busy: fall back from it
-                    val listed = runCatching { l.openId in cm.cameraIdList }.getOrDefault(true)
-                    val busy = listed && e is CameraAccessException && e.reason in setOf(
-                        CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE,
-                        CameraAccessException.CAMERA_DISABLED, CameraAccessException.CAMERA_DISCONNECTED,
-                    )
-                    if (busy) {
-                        toast("Camera is busy. Close other camera apps and try again.")
+                    if (isBusy(l, e)) {
+                        toast(BUSY)
                         return@withLock
                     }
                     // 1) Same lens through the multi-camera zoom system
@@ -608,20 +602,43 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                             closeLocked()
                         }
                     }
-                    // 2) Give up on this lens and go back to the main one
-                    val others = ui.lenses.filter { it.key != l.key && it.key != alt?.key }
-                    val fb = LensCatalog.main(others, l.front) ?: LensCatalog.main(others, !l.front)
-                    ui.blocked = ui.blocked + l.key + listOfNotNull(alt?.key)
-                    if (fb == null) { toast("Couldn't open the camera: ${e.message}"); return@withLock }
-                    toast("The ${l.label}× lens isn't available to apps on this phone. Switched to ${fb.label}×.")
-                    zoomNow = fb.ratio
-                    main.post { useFallback(fb) }
-                    try { openLocked(fb, t) } catch (e3: Exception) {
-                        closeLocked(); toast("Couldn't open the camera: ${e3.message}")
+                    // 2) Give up on this lens and go back to the main one. Phones can list several hidden
+                    // IDs that all refuse, so carry on until one opens.
+                    val refused = mutableSetOf(l.key)
+                    alt?.let { refused += it.key }
+                    var reason = e
+                    while (true) {
+                        ui.blocked = ui.blocked + refused
+                        val others = ui.lenses.filter { it.key !in refused }
+                        val fb = LensCatalog.main(others, l.front) ?: LensCatalog.main(others, !l.front)
+                        if (fb == null) { toast("Couldn't open the camera: ${reason.message}"); return@withLock }
+                        zoomNow = fb.ratio
+                        main.post { useFallback(fb) }
+                        try {
+                            openLocked(fb, t)
+                            toast("The ${l.label}× lens isn't available to apps on this phone. Switched to ${fb.label}×.")
+                            return@withLock
+                        } catch (e3: CancellationException) {
+                            throw e3
+                        } catch (e3: Exception) {
+                            closeLocked()
+                            if (isBusy(fb, e3)) { toast(BUSY); return@withLock }
+                            refused += fb.key
+                            reason = e3
+                        }
                     }
                 }
             }
         }
+    }
+
+    /** A hidden ID that "disconnects" on open is refused for good; only a listed camera can be busy. */
+    private fun isBusy(l: Lens, e: Exception): Boolean {
+        val listed = runCatching { l.openId in cm.cameraIdList }.getOrDefault(true)
+        return listed && e is CameraAccessException && e.reason in setOf(
+            CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE,
+            CameraAccessException.CAMERA_DISABLED, CameraAccessException.CAMERA_DISCONNECTED,
+        )
     }
 
     private fun replaceLens(old: Lens, new: Lens) {
@@ -1638,6 +1655,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     }
 
     private companion object {
+        private const val BUSY = "Camera is busy. Close other camera apps and try again."
         /** Most frames merged into one photo. */
         const val MAX_BURST = 8
     }
