@@ -322,8 +322,9 @@ fun CameraScreen(engine: CameraEngine) {
                     color = Color.White, fontSize = 120.sp, fontWeight = FontWeight.Light,
                 )
             }
+            if (ui.capturing && !ui.processing && ui.clean) Pill("Hold still…", Modifier.align(Alignment.Center))
             if (ui.processing) {
-                Pill(if (ui.mode == Mode.PORTRAIT) "Blurring background…" else "Applying ${ui.look.title}…", Modifier.align(Alignment.Center))
+                Pill(if (ui.mode == Mode.PORTRAIT) "Blurring background…" else if (ui.clean) "Processing…" else "Applying ${ui.look.title}…", Modifier.align(Alignment.Center))
             }
             if (!ui.ready && snapshot == null) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Color.White, strokeWidth = 2.dp)

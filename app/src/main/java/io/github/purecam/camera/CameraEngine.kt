@@ -51,6 +51,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -152,6 +153,10 @@ class CamUi {
     var codec by mutableStateOf(Codec.H264)
     var stabilization by mutableStateOf(true)
     var raw by mutableStateOf(false)
+    /** Merge a burst of frames to remove grain. */
+    var clean by mutableStateOf(true)
+    /** What happened in the last multi-frame shot, for the camera report. */
+    var lastMerge by mutableStateOf("no multi-frame photo taken yet")
     var grid by mutableStateOf(true)
     var sound by mutableStateOf(true)
     var volumeShutter by mutableStateOf(true)
@@ -188,11 +193,13 @@ class CameraEngine(private val app: Context) {
     private var session: CameraCaptureSession? = null
     private var previewSurface: Surface? = null
     private var jpegReader: ImageReader? = null
+    private var yuvReader: ImageReader? = null
     private var rawReader: ImageReader? = null
     private var openLens: Lens? = null
     private var openVideo = false
     private var lastIso = 100
     private var lastExposure = 16_666_666L
+    private var lastAeState = CameraMetadata.CONTROL_AE_STATE_INACTIVE
     private var afRegion: MeteringRectangle? = null
     private var afResetJob: Job? = null
     private var zoomJob: Job? = null
@@ -211,6 +218,7 @@ class CameraEngine(private val app: Context) {
         ui.photoLenses = set.photo
         ui.videoLenses = set.video
         ui.raw = prefs.raw
+        ui.clean = prefs.clean
         ui.grid = prefs.grid
         ui.sound = prefs.sound
         ui.volumeShutter = prefs.volumeShutter
@@ -416,6 +424,7 @@ class CameraEngine(private val app: Context) {
     fun setVolumeShutter(v: Boolean) { ui.volumeShutter = v; prefs.volumeShutter = v }
     fun setUwCorrection(v: Boolean) { ui.uwCorrection = v; prefs.uwCorrection = v; requestPreview() }
     fun setRaw(v: Boolean) { ui.raw = v; prefs.raw = v; reopen() }
+    fun setClean(v: Boolean) { ui.clean = v; prefs.clean = v; reopen() }
     fun setLook(l: Look) { ui.look = l; prefs.look = l; requestPreview() }
     fun setAperture(f: Float) { ui.aperture = f; prefs.aperture = f }
     fun setVideoProfile(p: VideoProfile) {
@@ -597,6 +606,8 @@ class CameraEngine(private val app: Context) {
         val caps = capsOf(l)
         val video = ui.mode.video
         val outputs = mutableListOf<Surface>()
+        // Photo outputs to try, best first. Each entry builds its readers and returns their surfaces.
+        val photoPlans = mutableListOf<() -> List<Surface>>()
 
         val prevSize: Size
         if (video) {
@@ -622,34 +633,67 @@ class CameraEngine(private val app: Context) {
             t.setDefaultBufferSize(prevSize.width, prevSize.height)
             val ps = Surface(t).also { previewSurface = it }
             outputs += ps
-            val jr = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2).also { jpegReader = it }
-            outputs += jr.surface
-            if (caps.raw && ui.raw && ui.mode != Mode.PORTRAIT) {
-                val rs = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
-                val rr = ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, 2)
-                rawReader = rr
-                outputs += rr.surface
+            val jpeg = {
+                ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, if (ui.clean) MAX_BURST + 2 else 2).also { jpegReader = it }.surface
             }
+            val raw = {
+                val rs = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
+                ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, 2).also { rawReader = it }.surface
+            }
+            // Full-size YUV frames are the best input for merging; otherwise JPEG frames are used
+            val yuvSize = map.getOutputSizes(ImageFormat.YUV_420_888)?.takeIf { it.isNotEmpty() }?.let { pick43(it) }
+            val yuvOk = ui.clean && yuvSize != null &&
+                yuvSize.width.toLong() * yuvSize.height >= jpegSize.width.toLong() * jpegSize.height * 0.8
+            val yuv = {
+                ImageReader.newInstance(yuvSize!!.width, yuvSize.height, ImageFormat.YUV_420_888, MAX_BURST + 2).also { yuvReader = it }.surface
+            }
+            if (caps.raw && ui.raw && ui.mode != Mode.PORTRAIT) {
+                if (yuvOk) photoPlans += { listOf(yuv(), raw()) }
+                photoPlans += { listOf(jpeg(), raw()) }
+            }
+            if (yuvOk) photoPlans += { listOf(yuv()) }
+            photoPlans += { listOf(jpeg()) }
         }
 
         val dev = openDevice(l.openId)
         device = dev
         openLens = l
         openVideo = video
-        session = try {
+        session = if (video) {
             createSession(dev, outputs, l.physicalId)
-        } catch (e: Exception) {
-            val rr = rawReader ?: throw e
-            outputs.remove(rr.surface)
-            rr.close(); rawReader = null
-            toast("RAW isn't available on this lens; saving JPEG only.")
-            createSession(dev, outputs, l.physicalId)
+        } else {
+            openPhotoSession(dev, outputs, photoPlans, l.physicalId).also {
+                if (caps.raw && ui.raw && ui.mode != Mode.PORTRAIT && rawReader == null) toast("RAW isn't available on this lens; saving JPEG only.")
+            }
         }
         val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val aspect = if (so % 180 == 0) prevSize.width.toFloat() / prevSize.height else prevSize.height.toFloat() / prevSize.width
         firstFrame = true
         main.post { ui.previewAspect = aspect; ui.caps = caps; ui.ready = true }
         startPreviewLocked()
+    }
+
+    private suspend fun openPhotoSession(
+        dev: CameraDevice, preview: List<Surface>, plans: List<() -> List<Surface>>, physicalId: String?,
+    ): CameraCaptureSession {
+        var last: Exception? = null
+        for (plan in plans) {
+            try {
+                return createSession(dev, preview + plan(), physicalId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                closeReaders()
+            }
+        }
+        throw last ?: IllegalStateException("No photo output")
+    }
+
+    private fun closeReaders() {
+        jpegReader?.close(); jpegReader = null
+        yuvReader?.close(); yuvReader = null
+        rawReader?.close(); rawReader = null
     }
 
     private suspend fun openDevice(id: String): CameraDevice = suspendCancellableCoroutine { cont ->
@@ -693,8 +737,7 @@ class CameraEngine(private val app: Context) {
         session = null
         runCatching { device?.close() }
         device = null
-        jpegReader?.close(); jpegReader = null
-        rawReader?.close(); rawReader = null
+        closeReaders()
         previewSurface?.release(); previewSurface = null
         recorderSurface?.release(); recorderSurface = null
         openLens = null
@@ -748,6 +791,7 @@ class CameraEngine(private val app: Context) {
             checkZoomApplied(r, res)
             res.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
+            res.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             val now = SystemClock.uptimeMillis()
             if (now - lastUiUpdate > 250) {
                 lastUiUpdate = now
@@ -876,7 +920,9 @@ class CameraEngine(private val app: Context) {
         val edgeModes = ch.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
         when {
             natural -> {
-                pick(nrModes, CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+                // With merging on, the viewfinder is cleaned a little too; photos are cleaned by the merge
+                if (!video && !still && ui.clean) pick(nrModes, CameraMetadata.NOISE_REDUCTION_MODE_FAST)?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+                else pick(nrModes, CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
                     ?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
                 pick(edgeModes, CameraMetadata.EDGE_MODE_OFF, CameraMetadata.EDGE_MODE_FAST)?.let { b.set(CaptureRequest.EDGE_MODE, it) }
                 pick(
@@ -947,9 +993,16 @@ class CameraEngine(private val app: Context) {
         val dev = device ?: return
         val s = session ?: return
         val l = openLens ?: return
-        val jr = jpegReader ?: return
         val rr = rawReader
         val caps = capsOf(l)
+        // Auto flash only counts as a flash shot when the scene is dark enough to fire it
+        val flashFires = caps.flash && (ui.flash == Flash.ON ||
+            (ui.flash == Flash.AUTO && !manualExposureActive(caps) && lastAeState == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED))
+        if (yuvReader != null || ui.clean) {
+            burstLocked(dev, s, l, caps, flashFires)
+            return
+        }
+        val jr = jpegReader ?: return
         main.post { ui.capturing = true }
         val usesFlash = caps.flash && !manualExposureActive(caps) && (ui.flash == Flash.AUTO || ui.flash == Flash.ON)
         var jpegImg: Image? = null
@@ -1043,6 +1096,179 @@ class CameraEngine(private val app: Context) {
             if (usesFlash) startPreviewLocked()
             main.post { ui.capturing = false }
         }
+    }
+
+    /**
+     * Shoots several frames with the phone's own smoothing off and merges them (see [FrameMerger]).
+     * With flash only one frame is taken, because the phone fires the flash once.
+     */
+    private suspend fun burstLocked(dev: CameraDevice, s: CameraCaptureSession, l: Lens, caps: LensCaps, flash: Boolean) {
+        val yr = yuvReader
+        val reader = yr ?: jpegReader ?: return
+        val rr = rawReader
+        val exposure = if (manualExposureActive(caps)) (ui.exposure ?: lastExposure).coerceIn(caps.expRange) else lastExposure
+        val iso = if (manualExposureActive(caps)) ui.iso ?: lastIso else lastIso
+        val count = when {
+            flash -> 1
+            !BurstPhoto.enoughMemory(reader.width, reader.height) -> 1
+            else -> BurstPhoto.frameCount(iso, exposure).coerceAtMost(MAX_BURST)
+        }
+        val look = ui.look
+        val portrait = ui.mode == Mode.PORTRAIT
+        val aperture = if (portrait) ui.aperture else null
+        val softZoom = ui.softZoom
+        val rotation = sensorRotation(l)
+        val time = Date()
+        val autoExposure = !manualExposureActive(caps)
+        val precapture = flash && autoExposure
+        val images = Channel<Image>(Channel.UNLIMITED)
+        val rawD = CompletableDeferred<Image>()
+        val firstResult = CompletableDeferred<TotalCaptureResult>()
+        var rawImg: Image? = null
+        main.post { ui.capturing = true }
+        try {
+            if (precapture) precaptureLocked(dev, s)
+            reader.acquireLatestImage()?.close()
+            rr?.acquireLatestImage()?.close()
+            reader.setOnImageAvailableListener({ r ->
+                val img = runCatching { r.acquireNextImage() }.getOrNull()
+                if (img != null && !images.trySend(img).isSuccess) img.close()
+            }, handler)
+            rr?.setOnImageAvailableListener({ r -> r.acquireNextImage()?.let { if (!rawD.complete(it)) it.close() } }, handler)
+
+            val playSound = ui.sound
+            val requests = (0 until count).map { i ->
+                val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                b.addTarget(reader.surface)
+                if (i == 0) rr?.let { b.addTarget(it.surface) }
+                applyCommon(b, still = true)
+                b.set(CaptureRequest.JPEG_ORIENTATION, 0) // rotated later, together with the look
+                if (count > 1) {
+                    // Untouched frames merge best: smoothing first would throw away detail
+                    pick(l.chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+                        CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+                    )?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+                    pick(l.chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CameraMetadata.EDGE_MODE_OFF, CameraMetadata.EDGE_MODE_FAST)
+                        ?.let { b.set(CaptureRequest.EDGE_MODE, it) }
+                    if (!look.natural) pick(l.chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES), CameraMetadata.DISTORTION_CORRECTION_MODE_FAST)
+                        ?.let { b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, it) }
+                    // Same brightness and colour in every frame
+                    if (autoExposure) {
+                        if (ui.flash == Flash.AUTO) b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                        if (l.chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    }
+                    if (l.chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                }
+                b.build()
+            }
+            var started = false
+            val cb = object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                    if (started) return
+                    started = true
+                    if (playSound) sound.play(MediaActionSound.SHUTTER_CLICK)
+                    main.post { ui.shutterBlink++ }
+                }
+                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    firstResult.complete(result)
+                }
+            }
+            if (count > 1) s.captureBurst(requests, cb, handler) else s.capture(requests[0], cb, handler)
+
+            val waitMs = 4_000L + exposure / 1_000_000L * 2
+            val t0 = SystemClock.elapsedRealtime()
+            val jpeg = withContext(Dispatchers.Default) {
+                var merger: FrameMerger? = null
+                val waiting = ArrayList<YuvFrame>()
+                val toCompare = min(3, count)
+                var got = 0
+                while (got < count) {
+                    val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
+                    val frame = try {
+                        if (yr != null) BurstPhoto.fromImage(img)
+                        else {
+                            val buf = img.planes[0].buffer
+                            BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+                        }
+                    } finally {
+                        img.close()
+                    }
+                    got++
+                    if (got == count) main.post { ui.processing = true } // the phone may move again now
+                    val m = merger
+                    if (m != null) { m.add(frame); continue }
+                    waiting += frame
+                    if (waiting.size == toCompare) {
+                        merger = startMerge(waiting)
+                        waiting.clear()
+                    }
+                }
+                main.post { ui.processing = true }
+                val m = merger ?: if (waiting.isNotEmpty()) startMerge(waiting) else error("The camera didn't deliver a picture")
+                waiting.clear()
+                val grain = m.noise()
+                val used = m.averageFrames()
+                // Natural keeps real texture and adds no sharpening; the other looks are cleaner and crisper
+                val out = if (look.natural) m.finish(luma = 0.6f, sharpen = 0f) else m.finish(luma = 0.85f, sharpen = 0.6f)
+                merger = null
+                val bmp = BurstPhoto.toBitmap(out)
+                val result = withTimeoutOrNull(2_000) { firstResult.await() }
+                val res = PhotoProcessor.render(app, bmp, rotation, look, aperture, softZoom) { ex ->
+                    if (result != null) BurstPhoto.writeExif(ex, result, l.chars, time)
+                }
+                if (!res.personFound) toast("No person found, so the photo was saved without background blur")
+                val info = String.format(
+                    Locale.US, "%d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, %.1f s",
+                    got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, (SystemClock.elapsedRealtime() - t0) / 1000f,
+                )
+                main.post { ui.lastMerge = info }
+                res.jpeg
+            }
+
+            if (rr != null) rawImg = withTimeoutOrNull(10_000) { rawD.await() }
+            val raw = rawImg
+            val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
+            val uri = withContext(Dispatchers.IO) {
+                val u = Saver.saveJpeg(app, name, jpeg)
+                if (raw != null && firstResult.isCompleted) {
+                    val result = firstResult.await()
+                    Saver.saveDng(app, name) { out ->
+                        val dng = DngCreator(l.chars, result)
+                        try {
+                            dng.setOrientation(exifOrientation(rotation))
+                            dng.writeImage(out, raw)
+                        } finally {
+                            dng.close()
+                        }
+                    }
+                }
+                u
+            }
+            val thumb = withContext(Dispatchers.IO) { Saver.thumbnail(app, uri) }
+            main.post { ui.lastUri = uri; ui.lastIsVideo = false; if (thumb != null) ui.thumb = thumb }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
+        } catch (e: Exception) {
+            toast("Photo not saved: ${e.message}")
+        } finally {
+            reader.setOnImageAvailableListener(null, null)
+            rr?.setOnImageAvailableListener(null, null)
+            images.close()
+            while (true) { (images.tryReceive().getOrNull() ?: break).close() }
+            rawImg?.close()
+            if (precapture) startPreviewLocked()
+            main.post { ui.processing = false; ui.capturing = false }
+        }
+    }
+
+    /** Uses the sharpest frame as the reference and merges the others into it. */
+    private fun startMerge(frames: List<YuvFrame>): FrameMerger {
+        val ref = frames.maxBy { it.sharpness() }
+        val m = FrameMerger(ref)
+        for (f in frames) if (f !== ref) m.add(f)
+        return m
     }
 
     /** Lets auto-exposure measure the scene with the pre-flash before a flash shot. */
@@ -1270,5 +1496,10 @@ class CameraEngine(private val app: Context) {
         val same = sizes.filter { abs(ratio(it) - r) < 0.02f && it.width <= 2048 && it.height <= 1536 }
         if (same.isNotEmpty()) return same.maxBy { it.width.toLong() * it.height }
         return sizes.filter { it.width <= 1920 && it.height <= 1440 }.maxByOrNull { it.width.toLong() * it.height } ?: sizes.first()
+    }
+
+    private companion object {
+        /** Most frames merged into one photo. */
+        const val MAX_BURST = 8
     }
 }

@@ -33,6 +33,9 @@ class Settings(context: Context) {
     var raw: Boolean
         get() = bool("raw", false)
         set(v) = put("raw", v)
+    var clean: Boolean
+        get() = bool("clean", true)
+        set(v) = put("clean", v)
     var grid: Boolean
         get() = bool("grid", true)
         set(v) = put("grid", v)

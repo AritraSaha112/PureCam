@@ -58,8 +58,13 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Header("Photos")
             Note(
-                "Pick a look with the ✦ button above the viewfinder. Natural switches the phone's processing off. " +
-                    "The other looks use full-quality processing plus a colour grade you see live.",
+                "Pick a look with the ✦ button above the viewfinder. Natural keeps true texture and colour with no sharpening. " +
+                    "The other looks are crisper and add a colour grade you see live.",
+            )
+            Toggle(
+                "Clean photos (merge several frames)",
+                "Takes 3 to 8 quick frames and combines them to remove grain while keeping detail. Hold still until \"Processing\" appears. Off = one frame, with all its grain in Natural.",
+                ui.clean, engine::setClean,
             )
             Toggle(
                 "Correct ultra-wide distortion in Natural",

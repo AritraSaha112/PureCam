@@ -31,6 +31,7 @@ object CameraReport {
         sb.appendLine("Build: ${Build.DISPLAY}")
         val listed = runCatching { cm.cameraIdList.toList() }.getOrElse { emptyList() }
         sb.appendLine("Public camera IDs: $listed")
+        sb.appendLine("Clean photos: ${if (ui.clean) "on" else "off"}; last shot: ${ui.lastMerge}")
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching { cm.concurrentCameraIds.map { it.sorted() } }.getOrNull()?.let { sb.appendLine("Concurrent sets: $it") }
         }

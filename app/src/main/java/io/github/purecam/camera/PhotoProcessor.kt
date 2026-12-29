@@ -30,8 +30,18 @@ object PhotoProcessor {
 
     suspend fun process(ctx: Context, jpeg: ByteArray, look: Look, aperture: Float?, crop: Float = 1f): Result {
         val exif = ExifInterface(ByteArrayInputStream(jpeg))
-        val rotation = exif.rotationDegrees
-        var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return Result(jpeg, true)
+        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return Result(jpeg, true)
+        return render(ctx, bmp, exif.rotationDegrees, look, aperture, crop) { to ->
+            for (t in TAGS) exif.getAttribute(t)?.let { to.setAttribute(t, it) }
+        }
+    }
+
+    /** Rotates, crops, applies Portrait blur and the look, and encodes. Recycles [source]. */
+    suspend fun render(
+        ctx: Context, source: Bitmap, rotation: Int, look: Look, aperture: Float?, crop: Float,
+        writeExif: (ExifInterface) -> Unit,
+    ): Result {
+        var bmp = source
         if (rotation != 0) bmp = swap(bmp, Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(rotation.toFloat()) }, true))
         if (crop > 1.01f) {
             val cw = (bmp.width / crop).roundToInt().coerceAtLeast(1)
@@ -47,9 +57,9 @@ object PhotoProcessor {
         look.matrix()?.let { bmp = swap(bmp, applyMatrix(bmp, it)) }
 
         val out = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 96, out)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 97, out)
         bmp.recycle()
-        return Result(copyExif(ctx, exif, out.toByteArray()), person)
+        return Result(addExif(ctx, out.toByteArray(), writeExif), person)
     }
 
     private fun swap(old: Bitmap, new: Bitmap): Bitmap {
@@ -177,11 +187,11 @@ object PhotoProcessor {
         ExifInterface.TAG_EXPOSURE_PROGRAM, ExifInterface.TAG_EXPOSURE_MODE,
     )
 
-    private fun copyExif(ctx: Context, from: ExifInterface, jpeg: ByteArray): ByteArray = runCatching {
+    private fun addExif(ctx: Context, jpeg: ByteArray, write: (ExifInterface) -> Unit): ByteArray = runCatching {
         val tmp = File(ctx.cacheDir, "exif_tmp.jpg")
         tmp.writeBytes(jpeg)
         val to = ExifInterface(tmp)
-        for (t in TAGS) from.getAttribute(t)?.let { to.setAttribute(t, it) }
+        write(to)
         to.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
         to.setAttribute(ExifInterface.TAG_SOFTWARE, "PureCam")
         to.saveAttributes()
