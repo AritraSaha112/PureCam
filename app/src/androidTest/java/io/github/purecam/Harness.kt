@@ -1,0 +1,148 @@
+package io.github.purecam
+
+import android.Manifest
+import android.content.ContentUris
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import io.github.purecam.camera.CameraEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import java.io.File
+import kotlin.math.abs
+
+/** Drives the real app on an emulator through what is on screen. */
+abstract class Harness {
+    @get:Rule val permissions: GrantPermissionRule =
+        GrantPermissionRule.grant(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    val device: UiDevice = UiDevice.getInstance(inst)
+    val context = inst.targetContext
+    val app get() = context.applicationContext as PureCamApp
+    val engine: CameraEngine get() = app.engine
+    val ui get() = engine.ui
+    private val tag = InstrumentationRegistry.getArguments().getString("tag") ?: ""
+    private val dir = File(context.getExternalFilesDir(null), "shots").apply { mkdirs() }
+    private var scenario: ActivityScenario<MainActivity>? = null
+
+    fun note(text: String) {
+        Log.i("PureCamTest", text)
+        File(dir, "notes$tag.txt").appendText(text + "\n")
+    }
+
+    fun launch() {
+        Configurator.getInstance().waitForIdleTimeout = 500
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        waitFor("camera ready") { ui.ready }
+        SystemClock.sleep(800)
+    }
+
+    fun close() {
+        scenario?.close()
+        scenario = null
+    }
+
+    fun <T> onMain(block: () -> T): T {
+        var out: T? = null
+        inst.runOnMainSync { out = block() }
+        @Suppress("UNCHECKED_CAST")
+        return out as T
+    }
+
+    fun waitFor(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        while (!condition()) {
+            assertTrue("timed out waiting for $what", SystemClock.uptimeMillis() < end)
+            SystemClock.sleep(50)
+        }
+    }
+
+    fun find(selector: BySelector): UiObject2 {
+        val o = device.wait(Until.findObject(selector), 10_000)
+        assertNotNull("not on screen: $selector", o)
+        return o
+    }
+
+    fun has(selector: BySelector) = device.hasObject(selector)
+    fun tapDesc(desc: String) { find(By.desc(desc)).click(); SystemClock.sleep(250) }
+    fun tapText(text: String) { find(By.text(text)).click(); SystemClock.sleep(250) }
+    fun shot(name: String) { SystemClock.sleep(350); device.takeScreenshot(File(dir, "$name$tag.png")) }
+
+    /** Taps a zoom button and checks what the camera was actually asked for. */
+    fun zoom(label: String, z: Float) {
+        tapDesc("Zoom $label")
+        expectZoom(z)
+    }
+
+    /** [z] relative to the 1× lens. Camera "0" is asked for z itself, the stand-in ultra-wide for z / 0.5. */
+    fun expectZoom(z: Float, ultraWideRatio: Float? = null) {
+        val request = if (ultraWideRatio != null && z < 1f) z / ultraWideRatio else z
+        waitFor("zoom $z (UI ${ui.zoom}, asked ${engine.lastPreviewZoom} of camera ${engine.openCameraId})", 8_000) {
+            ui.ready && abs(ui.zoom - z) < 0.01f && abs(engine.lastPreviewZoom - request) < 0.01f &&
+                (ultraWideRatio == null || engine.openCameraId == if (z < 1f) "1" else "0")
+        }
+        note("zoom ${z}x -> camera ${engine.openCameraId} asked ${engine.lastPreviewZoom}")
+    }
+
+    fun mode(name: String) {
+        tapText(name)
+        waitFor("mode $name") { ui.mode.label == name && ui.ready }
+        SystemClock.sleep(900)
+    }
+
+    fun shutter(desc: String = "Take photo") = tapDesc(desc)
+
+    /** Presses the shutter and returns the file once it is saved. */
+    fun takePhoto(): Uri {
+        val before = ui.lastUri
+        waitFor("shutter free") { ui.ready && !ui.capturing }
+        val start = SystemClock.uptimeMillis()
+        shutter()
+        waitFor("photo saved", 90_000) { ui.lastUri != before && !ui.capturing }
+        note("photo (${ui.mode}, ${ui.look}) saved after ${SystemClock.uptimeMillis() - start} ms; ${ui.lastMerge}")
+        return ui.lastUri!!
+    }
+
+    /** Decodes the saved JPEG and returns width to height. */
+    fun decode(uri: Uri): Pair<Int, Int> {
+        val o = BitmapFactory.Options().apply { inSampleSize = 1 }
+        val bmp = context.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, o) }
+        assertNotNull("saved file does not decode: $uri", bmp)
+        return bmp!!.width to bmp.height
+    }
+
+    fun imageCount(): Int = context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID), null, null, null,
+    )!!.use { it.count }
+
+    fun newestImage(): Uri = context.contentResolver.query(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID), null, null, "${MediaStore.MediaColumns._ID} DESC",
+    )!!.use { it.moveToFirst(); ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.getLong(0)) }
+
+    fun background(ms: Long) {
+        device.pressHome()
+        SystemClock.sleep(ms)
+    }
+
+    fun foreground() {
+        device.executeShellCommand("am start -n ${context.packageName}/.MainActivity")
+        waitFor("camera ready again") { ui.ready }
+        SystemClock.sleep(800)
+    }
+
+    fun assertNear(expected: Float, actual: Float) = assertEquals(expected, actual, 0.01f)
+}

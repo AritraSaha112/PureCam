@@ -12,8 +12,9 @@ android {
         applicationId = "io.github.purecam"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.4.0"
+        versionCode = 7
+        versionName = "2.5.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -26,8 +27,15 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("shared")
+            // The S21 FE is arm64. CI adds x86_64 to prove the shrunk build works on an emulator.
+            ndk {
+                abiFilters += "arm64-v8a"
+                (findProperty("extraAbi") as String?)?.let { abiFilters += it }
+            }
         }
         debug { signingConfig = signingConfigs.getByName("shared") }
     }
@@ -57,4 +65,10 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     // On-device person segmentation for Portrait mode (bundled model, works offline)
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }
