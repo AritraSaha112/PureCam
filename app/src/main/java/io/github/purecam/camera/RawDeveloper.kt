@@ -175,17 +175,18 @@ object RawDeveloper {
         }
     }
 
+    private const val GRID = 24
+
+    /** Average red, green and blue light of a picture on a coarse grid. */
+    fun patches(f: YuvFrame): Array<FloatArray> = Array(3) { FloatArray(GRID * GRID) }.also { blocks(f, GRID, it) }
+
     /**
-     * Compares the phone's own version of a frame with the developed RAW one, in light, on coarse blocks.
+     * Compares the [patches] of a developed RAW frame ([a]) with those of the phone's own version ([b]).
      * Returns how much red, green and blue must be multiplied to agree, or null if the two do not show the
      * same picture (wrong size, rotation, colour data …), in which case RAW must not be used.
      */
-    fun compare(raw: YuvFrame, phone: YuvFrame): FloatArray? {
-        val n = 24
-        val a = Array(3) { FloatArray(n * n) }
-        val b = Array(3) { FloatArray(n * n) }
-        blocks(raw, n, a)
-        blocks(phone, n, b)
+    fun compare(a: Array<FloatArray>, b: Array<FloatArray>): FloatArray? {
+        val n = GRID
         val gain = FloatArray(3)
         for (c in 0 until 3) {
             val ratios = (0 until n * n).filter { i -> (0..2).all { a[it][i] < 0.75f && b[it][i] < 0.75f } && a[c][i] > 0.004f && b[c][i] > 0.004f }
@@ -199,13 +200,6 @@ object RawDeveloper {
             if (off > ratios.size * 0.3f) return null
         }
         return gain
-    }
-
-    /** Red/green/blue in percent of white on a 4×4 grid, for the log. */
-    fun sample(f: YuvFrame): String {
-        val a = Array(3) { FloatArray(16) }
-        blocks(f, 4, a)
-        return (0 until 16).joinToString(" ") { i -> (0..2).joinToString("/") { "%.0f".format(a[it][i] * 100) } }
     }
 
     private fun blocks(f: YuvFrame, n: Int, out: Array<FloatArray>) {
