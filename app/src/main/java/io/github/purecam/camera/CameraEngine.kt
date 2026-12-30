@@ -1273,13 +1273,13 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 } catch (e: OutOfMemoryError) {
                     toast("Not enough memory to process the photo. Close other apps and try again.")
                 } catch (e: Exception) {
-                    toast("Photo not saved: ${e.message}")
+                    notSaved(e)
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            toast("Photo not saved: ${e.message}")
+            notSaved(e)
             return null
         } finally {
             jpegImg?.close()
@@ -1288,6 +1288,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             runCatching { rr?.setOnImageAvailableListener(null, null) }
             if (usesFlash) startPreviewLocked()
         }
+    }
+
+    private fun notSaved(e: Exception) {
+        Log.e("PureCam", "Photo not saved", e)
+        toast("Photo not saved: ${e.message}")
     }
 
     private fun softMatches(l: Lens) = abs(softAsked - requestValue(l)) <= 0.02f * requestValue(l)
@@ -1448,7 +1453,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val t0 = SystemClock.elapsedRealtime()
             val framesTaken = CompletableDeferred<Unit>()
             val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
-            val job = Burst(l, name, rotation, if (useRaw) rr else null, gain, yr != null, count, dark?.second, testRaw)
+            val job = Burst(l, name, rotation, if (useRaw) rr else null, if (useRaw) gain else null, yr != null, count, dark?.second, testRaw)
             val merged = scope.async(Dispatchers.Default) {
                 try {
                     var got = 0
@@ -1508,11 +1513,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 } catch (e: IllegalStateException) {
                     // RAW frames stopped coming or lack their colour data: this lens has to pass the check again
                     if (useRaw) { rawGain.remove(l.key); rawMisses[l.key] = (rawMisses[l.key] ?: 0) + 1; prefs.rawGain = rawGain.toMap() }
-                    toast("Photo not saved: ${e.message}")
+                    notSaved(e)
                 } catch (e: OutOfMemoryError) {
                     toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
                 } catch (e: Exception) {
-                    toast("Photo not saved: ${e.message}")
+                    notSaved(e)
                 }
             }
         } catch (e: CancellationException) {
@@ -1521,7 +1526,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
             return null
         } catch (e: Exception) {
-            toast("Photo not saved: ${e.message}")
+            notSaved(e)
             return null
         } finally {
             runCatching { reader.setOnImageAvailableListener(null, null) }
