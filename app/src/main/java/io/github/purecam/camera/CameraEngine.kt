@@ -481,7 +481,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             mutex.withLock {
                 afRegion = null
                 if (!ui.pro) ui.ev = 0
-                main.post { if (ui.focusPoint === point) ui.focusPoint = null }
+                main.post { if (ui.focusPoint == point) ui.focusPoint = null }
                 startPreviewLocked()
             }
         }
