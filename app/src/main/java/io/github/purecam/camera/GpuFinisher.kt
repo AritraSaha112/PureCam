@@ -4,6 +4,7 @@ import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.GLES30
 import android.util.Log
+import java.io.File
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -18,22 +19,38 @@ import kotlin.math.roundToInt
  */
 object GpuFinisher {
     private const val STRIP = 256
+    private const val TAG = "PureCamGpu"
 
     /** Set after a failure; the graphics chip isn't tried again until the app restarts. */
     @Volatile var problem: String? = null
         private set
+
+    private var marker: File? = null
+
+    /**
+     * A driver can crash the whole app, which no exception handler catches. [dir] holds a marker while the
+     * graphics chip is at work; one left over from last time means it must not be used again.
+     */
+    fun guard(dir: File) {
+        val m = File(dir, "gpu_busy")
+        marker = m
+        if (m.exists()) problem = "crashed before"
+    }
 
     /** False if nothing usable was produced. Rows are delivered in order on the calling thread. */
     @Synchronized
     fun render(f: Finish, sink: PixelSink): Boolean {
         if (problem != null) return false
         return try {
+            marker?.createNewFile()
             Session().use { it.render(f, sink) }
             true
         } catch (e: Exception) {
             problem = e.message ?: e.javaClass.simpleName
             Log.w("PureCam", "Graphics chip not used: $problem")
             false
+        } finally {
+            marker?.delete()
         }
     }
 
@@ -73,7 +90,7 @@ object GpuFinisher {
             var uv = shorts(GLES30.GL_RG16I, m.cw, m.ch, 2) { row, out ->
                 for (p in row * m.cw until (row + 1) * m.cw) { out.put(m.u[p]); out.put(m.v[p]) }
             }
-            val rootN = floats(GLES30.GL_R32F, m.cw, m.ch, 1) { row, out -> out.put(m.rootN, row * m.cw, m.cw) }
+            val rootN = floats(GLES30.GL_R32F, m.cw, m.ch) { row, out -> out.put(m.rootN, row * m.cw, m.cw) }
 
             init {
                 var other = empty(GLES30.GL_RG16I, m.cw, m.ch)
@@ -117,11 +134,13 @@ object GpuFinisher {
             GLES30.glDisable(GLES30.GL_DITHER)
 
             val base = Clean(f.base, f.luma)
+            Log.d(TAG, "normal frames cleaned")
             val hdr = f.hdr
             val short = hdr?.let { Clean(it.short, f.luma) }
+            if (hdr != null) Log.d(TAG, "dark frames cleaned")
             // every sampler needs a texture of its own kind, even when it isn't read
-            val grid = if (hdr != null) floats(GLES30.GL_RG32F, hdr.gw, hdr.gh, 2) { row, out ->
-                for (p in row * hdr.gw until (row + 1) * hdr.gw) { out.put(hdr.a[p]); out.put(hdr.b[p]) }
+            val grid = if (hdr != null) floats(GLES30.GL_R32F, 2 * hdr.gw, hdr.gh) { row, out ->
+                out.put(hdr.a, row * hdr.gw, hdr.gw); out.put(hdr.b, row * hdr.gw, hdr.gw)
             } else base.rootN
             val out = empty(GLES30.GL_RGBA8, w, h)
             draw(
@@ -138,6 +157,7 @@ object GpuFinisher {
                 GLES30.glUniform1f(at(p, "uLift"), hdr?.lift ?: 0f)
             }
 
+            Log.d(TAG, "finished drawing, hdr ${hdr != null}")
             // Everything is read before any of it is used, so a failure half way leaves nothing behind
             val px = IntArray(w * STRIP)
             val read = ByteBuffer.allocateDirect(w * STRIP * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -211,8 +231,8 @@ object GpuFinisher {
             format, w, h, if (channels == 1) GLES30.GL_RED_INTEGER else GLES30.GL_RG_INTEGER, GLES30.GL_SHORT, w * channels * 2,
         ) { row, b -> write(row, b.asShortBuffer()) }
 
-        private fun floats(format: Int, w: Int, h: Int, channels: Int, write: (Int, java.nio.FloatBuffer) -> Unit) = fill(
-            format, w, h, if (channels == 1) GLES30.GL_RED else GLES30.GL_RG, GLES30.GL_FLOAT, w * channels * 4,
+        private fun floats(format: Int, w: Int, h: Int, write: (Int, java.nio.FloatBuffer) -> Unit) = fill(
+            format, w, h, GLES30.GL_RED, GLES30.GL_FLOAT, w * 4,
         ) { row, b -> write(row, b.asFloatBuffer()) }
 
         private fun program(fragment: String): Int = programs.getOrPut(fragment) {
@@ -247,6 +267,8 @@ object GpuFinisher {
             values(p)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            // one pass at a time: phones stop a graphics job that takes too long
+            GLES30.glFinish()
             ok("drawing")
         }
     }
