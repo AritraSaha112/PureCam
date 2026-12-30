@@ -11,14 +11,14 @@ Swipe the viewfinder sideways or tap the mode names: **VIDEO · PHOTO · PORTRAI
 ### Photo, Portrait and Pro: looks (palette button)
 | Look | What it does |
 |---|---|
-| **Natural** | Phone processing **off**: no phone noise reduction, sharpening, local tone-mapping or distortion correction. Plain sRGB curve. Grain is removed by merging frames (see below). |
+| **Natural** | Phone processing **off**: no phone noise reduction, sharpening, local tone-mapping or distortion correction. Plain sRGB curve. Grain is removed by merging frames (see below), then PureCam sharpens lightly. |
 | Standard | The phone's tone curve, cleaner and with light sharpening |
 | Vivid / Rich contrast / Warm / Cool / Film / Mono | Standard processing plus a colour grade, shown **live** in the viewfinder and applied to the saved JPEG |
 
 Optional RAW (DNG) keeps the untouched sensor data.
 
 ### Clean photos (multi-frame merge)
-On by default (Settings › Clean photos). You only need to hold still while the frames are taken; merging continues afterwards, with zoom, focus and modes usable. PureCam takes 3 to 8 quick frames, aligns them and averages them, which cuts random grain by up to √8 ≈ 2.8× without smearing detail. Areas that moved use a single frame, so there are no ghosts, and are cleaned with an edge-preserving filter instead. Flash photos use one frame. Turn it off to get the original single-frame, unprocessed result. RAW files are always one untouched frame.
+On by default (Settings › Clean photos). You only need to hold still while the frames are taken; merging continues afterwards, with zoom, focus and modes usable. PureCam takes 6 to 8 quick frames, aligns them and averages them, which cuts random grain by up to √8 ≈ 2.8× without smearing detail. Areas that moved use a single frame, so there are no ghosts, and are cleaned with an edge-preserving filter instead. Flash photos use one frame. Turn it off to get the original single-frame, unprocessed result. RAW files are always one untouched frame.
 
 ### Portrait
 Person-aware background blur (ML Kit selfie segmentation, runs on the phone). The aperture control (ƒ1.4 to ƒ16) sets the blur strength. Works on every lens, and the 3× telephoto gives the most flattering compression. The blur is computed after you take the photo.
