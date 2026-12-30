@@ -66,6 +66,8 @@ abstract class Harness {
     fun waitFor(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + timeoutMs
         while (!condition()) {
+            val said = ui.message?.text
+            assertTrue("while waiting for $what the app said: $said", said == null || "not saved" !in said)
             assertTrue("timed out waiting for $what", SystemClock.uptimeMillis() < end)
             SystemClock.sleep(50)
         }
