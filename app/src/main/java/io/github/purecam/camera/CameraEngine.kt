@@ -320,6 +320,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun onPause() {
         resumed = false
         cancelCountdown()
+        early?.cancel()
         clearFocus()
         scope.launch { mutex.withLock { closeLocked() } }
     }
@@ -531,8 +532,21 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         requestPreview()
     }
 
+    private var early: Job? = null
+
+    /** Pressed while the camera is still switching (a new mode or lens): the press counts as soon as it is ready. */
+    private fun shutterWhenReady() {
+        if (!resumed || early?.isActive == true) return
+        val mode = ui.mode
+        early = mainScope.launch {
+            withTimeoutOrNull(3_000) { while (!ui.ready) delay(20) } ?: return@launch
+            if (resumed && ui.mode == mode) shutter()
+        }
+    }
+
     /** Shutter button / volume key. */
     fun shutter() {
+        if (!ui.ready) { shutterWhenReady(); return }
         if (ui.mode.video) { toggleRecording(); return }
         if (!ui.ready || !shotBusy.compareAndSet(false, true)) return
         afResetJob?.cancel() // focus and brightness must last until the photo is taken; the time restarts after it
