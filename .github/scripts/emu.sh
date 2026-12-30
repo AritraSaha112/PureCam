@@ -18,6 +18,9 @@ adb shell pm disable-user --user 0 com.google.android.googlequicksearchbox >/dev
 adb shell input keyevent HOME
 sleep 45
 
+# streamed, so it is complete even if the emulator dies
+adb logcat -v time > out/logcat_live.txt 2>&1 &
+(while sleep 5; do date +%T; free -m | sed -n 2p; ps -eo rss,etimes,comm --sort=-rss | head -4; done) > out/host_memory.txt 2>&1 &
 step "release (shrunk) build smoke test"
 adb install -r apk/release-x86_64.apk >/dev/null || fail=1
 python3 -I .github/scripts/smoke.py 2>&1 | tee -a "$R"
