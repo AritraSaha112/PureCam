@@ -29,7 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -236,8 +236,8 @@ private fun FocusRing(point: Offset?, locked: Boolean) {
 }
 
 private val SliderTrack = 136.dp
-private val SliderWidth = 40.dp
-private val SliderLabel = 22.dp
+private val SliderWidth = 46.dp
+private val SliderLabel = 34.dp
 
 /** Sun slider beside the focus box. Dragging anywhere along it on the picture moves it (see the gestures above). */
 @Composable
@@ -287,8 +287,8 @@ private fun BrightnessSlider(engine: CameraEngine, point: Offset) {
         }
         // fixed size: must stay inside its place with large system text
         if (text.isNotEmpty()) Text(
-            text, color = Amber, maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
-            style = TextStyle(fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = FontWeight.SemiBold, shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 4f)),
+            text, Modifier.background(Scrim, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp), color = Amber, maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
+            style = TextStyle(fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = FontWeight.SemiBold),
         )
     }
 }
