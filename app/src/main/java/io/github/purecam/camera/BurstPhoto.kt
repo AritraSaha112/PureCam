@@ -19,13 +19,12 @@ import kotlin.math.roundToInt
 /** Converts between camera images, [YuvFrame]s and bitmaps, and writes the photo details (EXIF). */
 object BurstPhoto {
 
-    /** How many frames to merge: more in the dark, where there is more noise to average away. */
+    /**
+     * How many frames to merge. Always as many as possible: even in sunshine the dark parts of a
+     * high-contrast scene are noisy. Low sensor gain needs slightly fewer.
+     */
     fun frameCount(iso: Int, exposureNs: Long): Int {
-        val byIso = when {
-            iso <= 100 -> 3
-            iso <= 250 -> 5
-            else -> 8
-        }
+        val byIso = if (iso <= 80) 6 else 8
         // Long manual exposures: keep the whole burst under about two seconds
         val byTime = (2_000_000_000L / exposureNs.coerceAtLeast(1L)).coerceIn(1L, 8L).toInt()
         return min(byIso, byTime)

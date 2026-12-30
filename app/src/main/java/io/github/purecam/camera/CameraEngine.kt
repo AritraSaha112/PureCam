@@ -1338,8 +1338,9 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     waiting.clear()
                     val grain = m.noise()
                     val used = m.averageFrames()
-                    // Natural keeps real texture and adds no sharpening; the other looks are cleaner and crisper
-                    val out = if (look.natural) m.finish(luma = 0.6f, sharpen = 0f) else m.finish(luma = 0.85f, sharpen = 0.6f)
+                    val uneven = m.unevenness()
+                    // Unsharpened sensor data is always a little soft: Natural gets a light touch, the other looks more
+                    val out = if (look.natural) m.finish(luma = 1f, sharpen = 0.3f) else m.finish(luma = 1f, sharpen = 0.6f)
                     merger = null
                     val bmp = BurstPhoto.toBitmap(out)
                     val result = withTimeoutOrNull(2_000) { firstResult.await() }
@@ -1349,8 +1350,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     }
                     if (!res.personFound) toast("No person found, so the photo was saved without background blur")
                     val info = String.format(
-                        Locale.US, "%d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, %.1f s",
-                        got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, (SystemClock.elapsedRealtime() - t0) / 1000f,
+                        Locale.US, "%s, %d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, local noise up to %.1fx, %.1f s",
+                        look.title, got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, uneven, (SystemClock.elapsedRealtime() - t0) / 1000f,
                     )
                     main.post { ui.lastMerge = info }
                     res.jpeg

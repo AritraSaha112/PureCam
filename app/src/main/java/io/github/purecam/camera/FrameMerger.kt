@@ -103,8 +103,92 @@ class FrameMerger(private val ref: YuvFrame) {
         }
     }
 
+    /**
+     * Noise of each block relative to the typical noise at its brightness. Phones brighten dark areas
+     * locally, which multiplies their noise, so equal brightness does not mean equal noise.
+     */
+    private var local = FloatArray((cw / BLOCK) * (ch / BLOCK)) { 1f }
+
+    /**
+     * Compares the measured difference of every block with the typical one. Only the random part counts:
+     * movement shifts whole patches the same way, and misaligned texture grows with its contrast.
+     */
+    private fun localNoise(dY: ShortArray, dA: ShortArray): FloatArray {
+        val bw = cw / BLOCK
+        val bh = ch / BLOCK
+        val g = refPyr[min(2, refPyr.size - 1)]
+        val step = w / g.w
+        val raw = FloatArray(bw * bh)
+        Rows.run(bh) { from, to ->
+            for (bj in from until to) for (bi in 0 until bw) {
+                var a = 0
+                var m = 0
+                var patches = 0f
+                var ok = true
+                for (pj in 0 until 2) for (pi in 0 until 2) {
+                    var signed = 0
+                    for (j in bj * BLOCK + pj * BLOCK / 2 until bj * BLOCK + (pj + 1) * BLOCK / 2)
+                        for (i in bi * BLOCK + pi * BLOCK / 2 until bi * BLOCK + (pi + 1) * BLOCK / 2) {
+                            val c = j * cw + i
+                            if (dY[c] == OUTSIDE) { ok = false; continue }
+                            signed += dY[c]
+                            a += dA[c]
+                            m += ref.y[2 * j * w + 2 * i].toInt() and 255
+                        }
+                    patches += abs(signed)
+                }
+                if (!ok) { raw[bj * bw + bi] = 1f; continue }
+                val pixels = 4f * BLOCK * BLOCK
+                val diff = a / pixels
+                val shift = patches / pixels
+                // contrast of the noise-reduced picture, per full-size pixel
+                var grad = 0
+                var n = 0
+                val gx = 2 * bi * BLOCK / step
+                val gy = 2 * bj * BLOCK / step
+                val span = max(1, 2 * BLOCK / step)
+                for (j in gy until min(gy + span, g.h - 1)) for (i in gx until min(gx + span, g.w - 1)) {
+                    val v = g.d[j * g.w + i].toInt() and 255
+                    grad += abs((g.d[j * g.w + i + 1].toInt() and 255) - v) + abs((g.d[(j + 1) * g.w + i].toInt() and 255) - v)
+                    n++
+                }
+                val texture = if (n == 0) 0f else 0.8f * grad / n / step * 2f
+                val noise = diff * diff - 5f * shift * shift - texture * texture
+                val typical = sigmaY[m / (BLOCK * BLOCK) shr BIN_SHIFT] * 1.128f
+                raw[bj * bw + bi] = (sqrt(max(noise, 0f)) / typical).coerceIn(1f, 5f)
+            }
+        }
+        // Noise changes slowly across a picture: average neighbours, so no single block stands out
+        val out = FloatArray(raw.size)
+        for (bj in 0 until bh) for (bi in 0 until bw) {
+            var sum = 0f
+            var n = 0
+            for (j in max(0, bj - 1)..min(bh - 1, bj + 1)) for (i in max(0, bi - 1)..min(bw - 1, bi + 1)) { sum += raw[j * bw + i]; n++ }
+            out[bj * bw + bi] = min(sum / n, raw[bj * bw + bi] * 1.6f)
+        }
+        return out
+    }
+
+    /** Local noise factor of the 2×2 cell ([i], [j]), blended between blocks. */
+    private fun localAt(i: Int, j: Int): Float {
+        val bw = cw / BLOCK
+        val bh = ch / BLOCK
+        if (bw < 2 || bh < 2) return 1f
+        val x = ((i + 0.5f) / BLOCK - 0.5f).coerceIn(0f, bw - 1.001f)
+        val y = ((j + 0.5f) / BLOCK - 0.5f).coerceIn(0f, bh - 1.001f)
+        val x0 = x.toInt()
+        val y0 = y.toInt()
+        val fx = x - x0
+        val fy = y - y0
+        val p = y0 * bw + x0
+        return (local[p] * (1 - fx) + local[p + 1] * fx) * (1 - fy) + (local[p + bw] * (1 - fx) + local[p + bw + 1] * fx) * fy
+    }
+
     /** Typical noise of one frame, for diagnostics. */
     fun noise(): Float = sigmaY.sorted()[BINS / 2]
+
+    /** How much noisier the noisiest tenth of the picture is than usual for its brightness, for diagnostics. */
+    fun unevenness(): Float = if (local.isEmpty()) 1f else local.sortedArray()[local.size * 9 / 10]
 
     /** Average number of frames that ended up in each pixel. */
     fun averageFrames(): Float = weight.sumOf { it.toInt().toLong() }.toFloat() / weight.size / ONE
@@ -298,6 +382,10 @@ class FrameMerger(private val ref: YuvFrame) {
             sigmaY = fill(FloatArray(BINS) { if (least[it].isNaN()) Float.NaN else (least[it] * 32f / pixels / 1.128f * 1.1f).coerceAtLeast(0.35f) })
         }
 
+        // Movement rarely hits the same spot in every frame, so the lowest estimate so far is the noise
+        val now = localNoise(dY, dA)
+        local = if (frames == 1) now else FloatArray(now.size) { min(now[it], local[it]) }
+
         // 3×3 box statistics per cell, and their typical value in areas that match
         val sS = ShortArray(cw * ch)
         val sA = ShortArray(cw * ch)
@@ -352,9 +440,10 @@ class FrameMerger(private val ref: YuvFrame) {
                 if (sS[c] == OUTSIDE) continue
                 val p = 2 * j * w + 2 * i
                 val b = (ref.y[p].toInt() and 255) shr BIN_SHIFT
-                val e1 = (sS[c] * iS[b] - 3f) / 3f
-                val e2 = (sA[c] * iA[b] - 1.45f) / 0.75f
-                val e3 = (sC[c] * iC[b] - 2.6f) / 2.4f
+                val q0 = 1f / localAt(i, j)
+                val e1 = (sS[c] * iS[b] * q0 - 3f) / 3f
+                val e2 = (sA[c] * iA[b] * q0 - 1.45f) / 0.75f
+                val e3 = (sC[c] * iC[b] * q0 - 2.6f) / 2.4f
                 val k = ((1f - max(e1, max(e2, e3))).coerceIn(0f, 1f) * ONE).roundToInt()
                 if (k == 0) continue
                 val t = (j / half) * cols + i / half
@@ -399,8 +488,14 @@ class FrameMerger(private val ref: YuvFrame) {
                 accV[c] = ((accV[c] * FP + k / 2) / k).toShort()
             }
         }
-        // noise left after averaging, by number of frames used
-        val rootN = FloatArray(ONE * 64 + 1) { sqrt(max(it, ONE) / ONE.toFloat()) }
+        // how much lower the noise of each cell is than one typical frame's
+        val rootN = FloatArray(cw * ch)
+        Rows.run(ch) { from, to ->
+            for (j in from until to) for (i in 0 until cw) {
+                val c = j * cw + i
+                rootN[c] = sqrt(weight[c] / ONE.toFloat()) / localAt(i, j)
+            }
+        }
 
         cleanChroma(rootN)
         val lumaOut = cleanLuma(rootN, luma)
@@ -424,7 +519,7 @@ class FrameMerger(private val ref: YuvFrame) {
                     val c = j * cw + i
                     val y0 = accY[2 * j * w + 2 * i].toInt()
                     val bin = min(255, y0 / FP) shr BIN_SHIFT
-                    val n = rootN[weight[c].toInt()]
+                    val n = rootN[c]
                     val sc = sigmaC[bin] / n * shrink
                     if (sc < 0.12f) { oa[c] = a[c]; ob[c] = b[c]; continue }
                     val ic = 256f / (3.2f * sc * FP)
@@ -463,7 +558,7 @@ class FrameMerger(private val ref: YuvFrame) {
         var src = accY
         var dst = ShortArray(w * h)
         val mix = (strength.coerceIn(0f, 1f) * 256).roundToInt()
-        for ((pass, d) in intArrayOf(1, 2).withIndex()) {
+        for ((pass, d) in intArrayOf(1, 2, 4).withIndex()) {
             val a = src
             val o = dst
             val shrink = PASS[pass]
@@ -474,7 +569,7 @@ class FrameMerger(private val ref: YuvFrame) {
                     for (i in 0 until w) {
                         val p = j * w + i
                         val y0 = a[p].toInt()
-                        val s = sigmaY[min(255, y0 / FP) shr BIN_SHIFT] / rootN[weight[(j shr 1) * cw + (i shr 1)].toInt()] * shrink
+                        val s = sigmaY[min(255, y0 / FP) shr BIN_SHIFT] / rootN[(j shr 1) * cw + (i shr 1)] * shrink
                         if (!inner || i < d || i >= w - d || s < 0.3f) { o[p] = a[p]; continue }
                         val inv = (256f * 256f / (2.4f * s * FP)).toInt()
                         var wt = 4 * 256
@@ -509,7 +604,7 @@ class FrameMerger(private val ref: YuvFrame) {
                             s[p - w - 1] + s[p - w + 1] + s[p + w - 1] + s[p + w + 1]) shr 4
                         var e = v - blur
                         // leave differences alone that are only noise
-                        val floor = (sigmaY[min(255, v / FP) shr BIN_SHIFT] / rootN[weight[(j shr 1) * cw + (i shr 1)].toInt()] * FP * 0.5f).toInt()
+                        val floor = (sigmaY[min(255, v / FP) shr BIN_SHIFT] / rootN[(j shr 1) * cw + (i shr 1)] * FP * 0.5f).toInt()
                         e = if (e > floor) e - floor else if (e < -floor) e + floor else 0
                         v += ((e * amount) shr 8).coerceIn(-14 * FP, 14 * FP)
                     }

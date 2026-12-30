@@ -61,7 +61,7 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
             Header("Photo")
             Toggle(
                 "Clean photos",
-                "Merges 3 to 8 frames to remove grain. Hold still while it shoots.",
+                "Merges 6 to 8 frames to remove grain. Hold still while it shoots.",
                 ui.clean, engine::setClean,
             )
             Toggle(
