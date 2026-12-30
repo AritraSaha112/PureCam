@@ -31,6 +31,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextAlign
+import io.github.purecam.camera.CameraEngine
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,4 +158,26 @@ fun PureSlider(value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedF
 @Composable
 fun Readout(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier.glass().padding(horizontal = 12.dp, vertical = 5.dp), color = Color.White, style = CaptionStyle)
+}
+
+/** Notes from the camera appear at the top of the picture, out of the way of the controls, and leave by themselves. */
+@Composable
+fun MessagePill(engine: CameraEngine, modifier: Modifier) {
+    val now = engine.ui.message
+    // keeps the words while the pill fades out
+    var shown by remember { mutableStateOf("") }
+    LaunchedEffect(now) {
+        if (now == null) return@LaunchedEffect
+        shown = now.text
+        delay(2_500L + 40L * now.text.length)
+        if (engine.ui.message == now) engine.ui.message = null
+    }
+    AnimatedVisibility(now != null, modifier, enter = fadeIn() + slideInVertically { -it / 2 }, exit = fadeOut()) {
+        Text(
+            shown,
+            Modifier.padding(horizontal = 24.dp).glass(RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 12.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            color = Color.White, style = CaptionStyle, textAlign = TextAlign.Center,
+        )
+    }
 }

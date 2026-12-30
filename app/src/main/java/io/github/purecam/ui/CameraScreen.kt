@@ -168,6 +168,8 @@ fun CameraScreen(engine: CameraEngine) {
             onVideoReopen = { transition() },
         )
 
+        MessagePill(engine, Modifier.align(Alignment.TopCenter).padding(top = topInset + TopBarHeight + 16.dp))
+
         // Bottom-anchored, so whatever opens above the zoom buttons never moves what is below them
         Column(
             Modifier

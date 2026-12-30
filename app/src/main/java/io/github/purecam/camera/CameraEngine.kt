@@ -102,6 +102,9 @@ data class LensCaps(
     val hdrVideo: Boolean = false,
 )
 
+/** A short note for the user; [time] tells two equal ones apart. */
+data class Message(val text: String, val time: Long)
+
 /** All state the UI draws. Written from the camera thread and read by Compose. */
 class CamUi {
     var photoLenses by mutableStateOf<List<Lens>>(emptyList())
@@ -117,6 +120,7 @@ class CamUi {
     var processing by mutableStateOf(false)
     var countdown by mutableIntStateOf(0)
     var shutterBlink by mutableIntStateOf(0)
+    var message by mutableStateOf<Message?>(null)
     /** Share of a photo's frames taken so far (0..1). */
     var shotProgress by mutableFloatStateOf(0f)
     /** The scene is dim enough that Night would clearly help. */
@@ -624,7 +628,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
     }
 
-    fun toast(msg: String) = main.post { Toast.makeText(app, msg, Toast.LENGTH_LONG).show() }
+    /** Says something to the user: on the viewfinder, or in a system pop-up while PureCam isn't on screen. */
+    fun toast(msg: String) = main.post {
+        if (resumed) ui.message = Message(msg, SystemClock.uptimeMillis())
+        else Toast.makeText(app, msg, Toast.LENGTH_LONG).show()
+    }
 
     // ------------------------------------------------------------------ open / close
 
