@@ -145,6 +145,7 @@ class CamUi {
     var exposure by mutableStateOf<Long?>(null)
     var focus by mutableStateOf<Float?>(null)
     var awb by mutableIntStateOf(CameraMetadata.CONTROL_AWB_MODE_AUTO)
+    /** Exposure compensation in camera steps: the slider at the focus box, or the EV control in Pro. */
     var ev by mutableIntStateOf(0)
 
     // Settings
@@ -205,6 +206,9 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private var afRegion: MeteringRectangle? = null
     private var afResetJob: Job? = null
     private var lastUiUpdate = 0L
+    /** Exposure compensation of the last finished preview frame, for tests. */
+    @Volatile var lastPreviewEv = 0
+        private set
 
     // Zoom: [zoomModel] belongs to the main thread; [zoomNow] is what the camera thread reads
     private val zoomModel = ZoomModel()
@@ -293,6 +297,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun onPause() {
         resumed = false
         cancelCountdown()
+        clearFocus()
         scope.launch { mutex.withLock { closeLocked() } }
     }
 
@@ -453,6 +458,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         if (ui.lens == null) return
         ui.focusPoint = Offset(nx, ny)
         ui.focusLocked = false
+        // A new spot starts at normal brightness; in Pro the value belongs to the EV control
+        if (!ui.pro) ui.ev = 0
         scope.launch {
             mutex.withLock {
                 val l = openLens ?: return@withLock
@@ -461,17 +468,45 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 if (ui.focus == null) triggerAfLocked()
             }
         }
+        holdFocus()
+    }
+
+    /** Starts the time until the focus box disappears and focus and brightness are automatic again. */
+    private fun holdFocus() {
         afResetJob?.cancel()
+        val point = ui.focusPoint ?: return
+        val ms = Brightness.holdMs(adjusted = ui.ev != 0 && !ui.pro, video = ui.mode.video) ?: return
         afResetJob = scope.launch {
-            delay(if (ui.mode.video) 8000 else 5000)
-            mutex.withLock { afRegion = null; main.post { ui.focusPoint = null }; startPreviewLocked() }
+            delay(ms)
+            mutex.withLock {
+                afRegion = null
+                if (!ui.pro) ui.ev = 0
+                main.post { if (ui.focusPoint === point) ui.focusPoint = null }
+                startPreviewLocked()
+            }
         }
+    }
+
+    /** Whether the slider next to the focus box can do anything: not with a manual ISO or shutter speed. */
+    val brightnessAvailable: Boolean
+        get() = Brightness.available(ui.caps.evRange, ui.caps.evStep) && !manualExposureActive(ui.caps)
+
+    /** The slider next to the focus box, in stops. */
+    fun setBrightness(stops: Float) {
+        if (ui.focusPoint == null || !brightnessAvailable) return
+        val v = Brightness.steps(stops, ui.caps.evRange, ui.caps.evStep)
+        holdFocus()
+        if (v == ui.ev) return
+        ui.ev = v
+        holdFocus()
+        requestPreview()
     }
 
     /** Shutter button / volume key. */
     fun shutter() {
         if (ui.mode.video) { toggleRecording(); return }
         if (!ui.ready || !shotBusy.compareAndSet(false, true)) return
+        afResetJob?.cancel() // focus and brightness must last until the photo is taken; the time restarts after it
         val t = ui.timer
         shotJob = scope.launch {
             try {
@@ -488,7 +523,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             } finally {
                 counting = false
                 shotBusy.set(false)
-                main.post { ui.countdown = 0; ui.capturing = false; ui.processing = false }
+                main.post { holdFocus(); ui.countdown = 0; ui.capturing = false; ui.processing = false }
             }
         }
     }
@@ -499,6 +534,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
     private fun clearFocus() {
         afResetJob?.cancel()
+        if (ui.focusPoint != null && !ui.pro) ui.ev = 0
         ui.focusPoint = null
         scope.launch { mutex.withLock { afRegion = null } }
     }
@@ -866,6 +902,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             }
             checkZoomApplied(r, res)
             res.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
+            r.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)?.let { lastPreviewEv = it }
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
             res.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             val now = SystemClock.uptimeMillis()
@@ -932,6 +969,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         if (video) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.FLASH_MODE, if (ui.torch && caps.flash) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ui.ev.coerceIn(caps.evRange))
             fpsRange(ch, videoFps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             if (region != null && (ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
         } else {
@@ -960,7 +998,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     },
                 )
                 b.set(CaptureRequest.FLASH_MODE, if (flash == Flash.TORCH) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
-                if (ui.mode == Mode.PRO) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ui.ev.coerceIn(caps.evRange))
+                b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ui.ev.coerceIn(caps.evRange))
                 if (region != null && (ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
                     b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
                 }

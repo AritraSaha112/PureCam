@@ -29,6 +29,21 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import io.github.purecam.camera.Brightness
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -77,6 +92,7 @@ fun Viewfinder(
                     var pan = Offset.Zero
                     var multi = false
                     var swiped = false
+                    var stops: Float? = null // set while this drag changes the brightness
                     do {
                         val ev = awaitPointerEvent()
                         val pressed = ev.changes.count { it.pressed }
@@ -86,14 +102,25 @@ fun Viewfinder(
                             if (z != 1f) engine.pinch(z)
                             ev.changes.forEach { it.consume() }
                         } else if (!multi && !swiped) {
-                            pan += ev.calculatePan()
-                            if (abs(pan.x) > 56.dp.toPx() && abs(pan.x) > 2 * abs(pan.y)) {
+                            val move = ev.calculatePan()
+                            pan += move
+                            val along = Brightness.along(pan.x, pan.y, ui.rotation)
+                            if (stops == null && ui.focusPoint != null && engine.brightnessAvailable &&
+                                abs(along) > viewConfiguration.touchSlop && abs(along) > 0.8f * pan.getDistance()
+                            ) stops = ui.ev * ui.caps.evStep
+                            val now = stops
+                            if (now != null) {
+                                val limits = Brightness.limits(ui.caps.evRange, ui.caps.evStep)
+                                val perPx = (limits.endInclusive - limits.start) / SliderTrack.toPx()
+                                stops = (now + Brightness.along(move.x, move.y, ui.rotation) * perPx).coerceIn(limits)
+                                    .also(engine::setBrightness)
+                            } else if (abs(pan.x) > 56.dp.toPx() && abs(pan.x) > 2 * abs(pan.y)) {
                                 swiped = true
                                 swipe(if (pan.x < 0) 1 else -1)
                             }
                         }
                     } while (ev.changes.any { it.pressed })
-                    if (!multi && !swiped && pan.getDistance() < viewConfiguration.touchSlop) {
+                    if (!multi && !swiped && stops == null && pan.getDistance() < viewConfiguration.touchSlop) {
                         engine.tapFocus(down.position.x / size.width, down.position.y / size.height)
                     }
                 }
@@ -101,6 +128,7 @@ fun Viewfinder(
         )
         if (ui.grid) GridOverlay()
         FocusRing(ui.focusPoint, ui.focusLocked)
+        if (engine.brightnessAvailable) ui.focusPoint?.let { BrightnessSlider(engine, it) }
         ShutterBlink(ui.shutterBlink)
         if (ui.pro) ExposureReadout(engine, Modifier.align(Alignment.TopStart).padding(8.dp))
         Countdown(engine, rot, Modifier.align(Alignment.Center))
@@ -203,6 +231,64 @@ private fun FocusRing(point: Offset?, locked: Boolean) {
             size = Size(2 * s, 2 * s),
             cornerRadius = CornerRadius(8.dp.toPx()),
             style = Stroke(1.5.dp.toPx()),
+        )
+    }
+}
+
+private val SliderTrack = 136.dp
+private val SliderWidth = 40.dp
+private val SliderLabel = 22.dp
+
+/** Sun slider beside the focus box. Dragging anywhere along it on the picture moves it (see the gestures above). */
+@Composable
+private fun BrightnessSlider(engine: CameraEngine, point: Offset) {
+    val ui = engine.ui
+    val stops = ui.ev * ui.caps.evStep
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(point, ui.ev) {
+        alpha.animateTo(1f, tween(150))
+        delay(3000)
+        alpha.animateTo(0.55f, tween(400))
+    }
+    val text = if (ui.ev == 0) "" else String.format(Locale.US, "%+.1f", stops)
+    Box(
+        Modifier.layout { m, c ->
+            val halfL = (SliderTrack / 2 + SliderLabel).toPx()
+            val p = m.measure(Constraints.fixed(SliderWidth.roundToPx(), (2 * halfL).roundToInt()))
+            val (x, y) = Brightness.place(
+                point.x * c.maxWidth, point.y * c.maxHeight, c.maxWidth.toFloat(), c.maxHeight.toFloat(), ui.rotation,
+                offset = 58.dp.toPx(), halfLength = halfL, halfWidth = p.width / 2f, bottom = 64.dp.toPx(),
+            )
+            layout(c.maxWidth, c.maxHeight) { p.place((x - p.width / 2f).roundToInt(), (y - p.height / 2f).roundToInt()) }
+        }.graphicsLayer { rotationZ = ui.rotation.toFloat(); this.alpha = alpha.value }
+            .semantics { contentDescription = "Brightness"; stateDescription = if (ui.ev == 0) "Normal" else text },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val limits = Brightness.limits(ui.caps.evRange, ui.caps.evStep)
+            val top = SliderLabel.toPx()
+            val len = SliderTrack.toPx()
+            val at = { v: Float -> top + len * (limits.endInclusive - v.coerceIn(limits)) / (limits.endInclusive - limits.start) }
+            val cx = size.width / 2
+            val sun = at(ui.ev * ui.caps.evStep)
+            val gap = 14.dp.toPx()
+            // dark edge first, so it can be seen on a white wall too
+            for ((color, extra) in listOf(Color.Black.copy(alpha = 0.35f) to 1.5.dp.toPx(), Amber to 0f)) {
+                val line = 1.5.dp.toPx() + extra
+                if (sun - gap > top) drawLine(color, Offset(cx, top), Offset(cx, sun - gap), line)
+                if (sun + gap < top + len) drawLine(color, Offset(cx, sun + gap), Offset(cx, top + len), line)
+                if (abs(at(0f) - sun) > gap) drawLine(color, Offset(cx - 5.dp.toPx(), at(0f)), Offset(cx + 5.dp.toPx(), at(0f)), line)
+                drawCircle(color, 4.5.dp.toPx() + extra / 2, Offset(cx, sun))
+                for (k in 0 until 8) {
+                    val d = Offset(cos(k * PI.toFloat() / 4), sin(k * PI.toFloat() / 4))
+                    drawLine(color, Offset(cx, sun) + d * 7.dp.toPx(), Offset(cx, sun) + d * 10.dp.toPx(), line, StrokeCap.Round)
+                }
+            }
+        }
+        // fixed size: must stay inside its place with large system text
+        if (text.isNotEmpty()) Text(
+            text, color = Amber, maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
+            style = TextStyle(fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = FontWeight.SemiBold, shadow = Shadow(Color.Black.copy(alpha = 0.6f), blurRadius = 4f)),
         )
     }
 }

@@ -176,6 +176,45 @@ class EmulatorTest : Harness() {
         tapDesc("RAW on")
     }
 
+    @Test fun brightnessSliderAtTheFocusBox() {
+        val vf = find(By.desc("Viewfinder")).visibleBounds
+        val range = ui.caps.evRange
+        note("exposure compensation: $range steps of ${ui.caps.evStep}")
+        fun drag(dy: Int) = device.swipe(vf.centerX(), vf.centerY(), vf.centerX(), vf.centerY() + dy, 20)
+        drag(-150)
+        assertEquals("no focus box, no brightness change", 0, ui.ev)
+        if (!engine.brightnessAvailable) { note("this emulator camera has no exposure compensation"); return }
+        device.click(vf.centerX(), vf.centerY())
+        waitFor("slider") { ui.focusPoint != null && has(By.desc("Brightness")) }
+        shot("emu_brightness")
+        val zoom = ui.zoom
+        drag(-250)
+        waitFor("brighter") { ui.ev > 0 }
+        val set = ui.ev
+        waitFor("camera got it") { engine.lastPreviewEv == set }
+        shot("emu_brightness_up")
+        assertEquals("PHOTO", ui.mode.label)
+        assertEquals(zoom, ui.zoom)
+        SystemClock.sleep(6000)
+        assertEquals("kept while framing", set, ui.ev)
+        decode(takePhoto())
+        assertEquals("kept for the next photo", set, ui.ev)
+        drag(500)
+        waitFor("darker") { ui.ev < 0 && engine.lastPreviewEv == ui.ev }
+        shot("emu_brightness_down")
+        device.click(vf.left + 40, vf.centerY() - 200)
+        waitFor("new spot starts normal") { ui.ev == 0 && engine.lastPreviewEv == 0 }
+        waitFor("box disappears", 15_000) { ui.focusPoint == null && !has(By.desc("Brightness")) }
+        mode("VIDEO")
+        device.click(vf.centerX(), vf.centerY())
+        waitFor("slider in video") { has(By.desc("Brightness")) }
+        drag(-250)
+        waitFor("brighter video") { ui.ev > 0 && engine.lastPreviewEv == ui.ev }
+        shot("emu_brightness_video")
+        mode("PHOTO")
+        waitFor("mode change resets") { ui.ev == 0 && ui.focusPoint == null }
+    }
+
     @Test fun swipeChangesMode() {
         val vf = find(By.desc("Viewfinder")).visibleBounds
         device.swipe(vf.centerX() + 300, vf.centerY(), vf.centerX() - 300, vf.centerY(), 15)
