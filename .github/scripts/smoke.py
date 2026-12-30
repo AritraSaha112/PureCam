@@ -56,7 +56,19 @@ def wait_more(ext, before, what):
             print("ok:", what, files(ext)[-1])
             return
         time.sleep(1)
+    shot("release_stuck")
+    save_log()
     raise SystemExit(f"no file saved: {what}")
+
+
+def save_log():
+    os.makedirs("out", exist_ok=True)
+    open("out/logcat_release.txt", "w").write(adb("logcat", "-d", check=False))
+    pid = adb("shell", "pidof", PKG, check=False).strip()
+    adb("shell", "su", "0", "kill", "-3", pid, check=False)
+    time.sleep(3)
+    open("out/threads_release.txt", "w").write(adb("shell", "su", "0", "sh", "-c", "'cat /data/anr/trace_* | tail -c 400000'", check=False))
+    open("out/memory_release.txt", "w").write(adb("shell", "cat", "/proc/meminfo", check=False) + adb("shell", "dumpsys", "meminfo", PKG, check=False))
 
 
 def shot(name):

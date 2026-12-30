@@ -1426,6 +1426,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             }
             if (first > 1) s.captureBurst(requests.take(first), cb, handler) else s.capture(requests[0], cb, handler)
 
+            Log.i("PureCam", "Shooting $count+${total - count} frames, RAW $useRaw, $exposure")
             val waitMs = 4_000L + exposure.ns / 1_000_000L * 2
             val t0 = SystemClock.elapsedRealtime()
             val framesTaken = CompletableDeferred<Unit>()
@@ -1538,6 +1539,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                         look.title, if (night) " at night" else "", kept, count, source, used, exposure.iso, exposure.ns / 1e6, grain, uneven, highlights,
                         if (gpu) "GPU" else "CPU (${GpuFinisher.problem})", (SystemClock.elapsedRealtime() - t0) / 1000f,
                     )
+                    Log.i("PureCam", "Photo: $info")
                     main.post { ui.lastMerge = info }
                     res.jpeg
                 } finally {
