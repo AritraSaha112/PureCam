@@ -10,7 +10,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -137,8 +140,7 @@ private fun ZoomButtons(engine: CameraEngine, presets: List<Float>, rot: () -> F
     val haptic = LocalHapticFeedback.current
     val active by remember(presets) { derivedStateOf { ZoomModel.activePreset(presets, ui.zoom) } }
     Row(
-        Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)).padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.glass().padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         presets.forEachIndexed { i, preset ->
@@ -167,10 +169,12 @@ private fun ZoomButtons(engine: CameraEngine, presets: List<Float>, rot: () -> F
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                val scale = animateFloatAsState(if (selected) 1f else 0f, spring(dampingRatio = 0.65f, stiffness = 600f), label = "zoomDisc")
                 Box(
-                    Modifier.size(if (selected) 44.dp else 36.dp).clip(CircleShape).background(Color.Black.copy(alpha = if (selected) 0.7f else 0.35f)),
+                    Modifier.size(40.dp).graphicsLayer { scaleX = 0.5f + scale.value / 2; scaleY = scaleX; alpha = scale.value.coerceIn(0f, 1f) }
+                        .clip(CircleShape).background(LocalAccent.current.brush),
                 )
-                if (selected) LiveZoomText(engine, rot)
+                if (selected) LiveZoomText(engine, Ink, rot)
                 else Text(
                     LensCatalog.format(preset), Modifier.turn(rot),
                     color = Color.White.copy(alpha = if (disabled) 0.35f else 1f), style = CaptionStyle,
@@ -181,9 +185,9 @@ private fun ZoomButtons(engine: CameraEngine, presets: List<Float>, rot: () -> F
 }
 
 @Composable
-private fun LiveZoomText(engine: CameraEngine, rot: () -> Float) {
+private fun LiveZoomText(engine: CameraEngine, color: Color, rot: () -> Float) {
     val label by remember { derivedStateOf { zoomLabel(engine.ui.zoom) } }
-    Text(label, Modifier.turn(rot), color = Amber, style = LabelStyle, maxLines = 1)
+    Text(label, Modifier.turn(rot), color = color, style = LabelStyle, maxLines = 1)
 }
 
 private class Tick(val log: Float, val major: Boolean, val label: String?)
@@ -199,6 +203,7 @@ private fun ticks(lo: Float, hi: Float, presets: List<Float>): List<Tick> {
 @Composable
 private fun ZoomDial(engine: CameraEngine, lo: Float, hi: Float, presets: List<Float>) {
     val density = LocalDensity.current
+    val accent = LocalAccent.current
     val marks = remember(lo, hi, presets) { ticks(lo, hi, presets) }
     val paint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -208,9 +213,9 @@ private fun ZoomDial(engine: CameraEngine, lo: Float, hi: Float, presets: List<F
         }
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 2.dp)) { LiveZoomText(engine) { 0f } }
+        Box(Modifier.clip(CircleShape).background(accent.brush).padding(horizontal = 12.dp, vertical = 2.dp)) { LiveZoomText(engine, Ink) { 0f } }
         // its own dark band, so the ticks read over a bright picture too
-        Canvas(Modifier.fillMaxWidth().height(40.dp).background(Color.Black.copy(alpha = 0.4f))) {
+        Canvas(Modifier.fillMaxWidth().height(40.dp).background(Brush.horizontalGradient(0f to Color.Transparent, 0.2f to Scrim, 0.8f to Scrim, 1f to Color.Transparent))) {
             val cx = size.width / 2f
             val pxPerE = DIAL_DP_PER_E.dp.toPx()
             val at = ln(engine.ui.zoom) // read while drawing, so turning the dial only redraws
@@ -231,7 +236,7 @@ private fun ZoomDial(engine: CameraEngine, lo: Float, hi: Float, presets: List<F
                     drawContext.canvas.nativeCanvas.drawText(m.label, x, textY, paint)
                 }
             }
-            drawLine(Amber, Offset(cx, 0f), Offset(cx, top + long + 2.dp.toPx()), thick)
+            drawLine(accent.main, Offset(cx, 0f), Offset(cx, top + long + 2.dp.toPx()), thick)
         }
     }
 }

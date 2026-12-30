@@ -45,7 +45,7 @@ class S21LayoutTest : Harness() {
     @Before fun start() {
         launch()
         if (ui.lens?.front == true) tapDesc("Switch camera")
-        if (ui.mode.label != "PHOTO") mode("PHOTO")
+        if (ui.mode.label != "Photo") mode("Photo")
         zoomTo("1×", 1f)
     }
 
@@ -101,16 +101,16 @@ class S21LayoutTest : Harness() {
 
     @Test fun zoomSurvivesModesAndBackground() {
         zoomTo("3×", 3f)
-        mode("VIDEO"); expectZoom(3f, 0.5f); shot("s21_video_3x")
+        mode("Video"); expectZoom(3f, 0.5f); shot("s21_video_3x")
         zoomTo("2×", 2f)
-        mode("PHOTO"); expectZoom(2f, 0.5f)
+        mode("Photo"); expectZoom(2f, 0.5f)
         zoomTo("3×", 3f)
         background(1500); foreground()
         expectZoom(3f, 0.5f)
         zoomTo("2×", 2f)
         zoomTo(".5×", 0.5f)
-        mode("PORTRAIT"); expectZoom(0.5f, 0.5f)
-        mode("PHOTO")
+        mode("Portrait"); expectZoom(0.5f, 0.5f)
+        mode("Photo")
     }
 
     @Test fun flipStartsAtOneTimes() {
@@ -126,7 +126,7 @@ class S21LayoutTest : Harness() {
     }
 
     @Test fun recordingNeverReopens() {
-        mode("VIDEO")
+        mode("Video")
         shot("s21_video")
         shutter("Start recording")
         waitFor("recording") { ui.recording }
@@ -142,7 +142,7 @@ class S21LayoutTest : Harness() {
         shutter("Stop recording")
         waitFor("stopped") { !ui.recording }
         assertEquals("0", engine.openCameraId)
-        mode("PHOTO")
+        mode("Photo")
     }
 
     @Test fun zoomStaysLiveWhileAPhotoIsProcessed() {
@@ -176,15 +176,15 @@ class S21LayoutTest : Harness() {
         tapText("Vivid"); shot("s21_look_vivid")
         tapText("Natural")
         tapDesc("Look: Natural")
-        mode("PORTRAIT"); shot("s21_portrait")
+        mode("Portrait"); shot("s21_portrait")
         tapDesc("Background blur, aperture ƒ${if (ui.aperture == 2.8f) "2.8" else ui.aperture.toString()}")
         shot("s21_aperture")
-        mode("PRO"); shot("s21_pro")
+        mode("Pro"); shot("s21_pro")
         for (c in listOf("ISO", "SPEED", "FOCUS", "WB", "EV")) {
             if (has(By.text(c))) { tapText(c); shot("s21_pro_${c.lowercase()}"); tapText(c) }
         }
-        mode("VIDEO"); shot("s21_video_idle")
-        mode("PHOTO")
+        mode("Video"); shot("s21_video_idle")
+        mode("Photo")
         find(By.desc("Zoom 1×")).longClick()
         shot("s21_longpress_dial")
         SystemClock.sleep(2000)

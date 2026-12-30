@@ -21,6 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,14 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import io.github.purecam.camera.Brightness
@@ -45,7 +48,6 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -79,7 +81,7 @@ fun Viewfinder(
 ) {
     val ui = engine.ui
     val swipe by rememberUpdatedState(onSwipe)
-    Box(modifier.fillMaxWidth().aspectRatio(ui.previewAspect).clipToBounds()) {
+    Box(modifier.fillMaxWidth().aspectRatio(ui.previewAspect).clip(RoundedCornerShape(28.dp))) {
         // If the phone ignores a zoom request, PureCam scales the viewfinder itself (and crops the saved photo)
         Box(Modifier.fillMaxSize().graphicsLayer { scaleX = ui.softZoom; scaleY = ui.softZoom }) {
             CameraTexture(engine, onView)
@@ -206,7 +208,7 @@ fun blurSmall(src: Bitmap): ImageBitmap {
 @Composable
 private fun GridOverlay() {
     Canvas(Modifier.fillMaxSize()) {
-        val c = Color.White.copy(alpha = 0.3f)
+        val c = Color.White.copy(alpha = 0.22f)
         val stroke = 0.75.dp.toPx()
         for (i in 1..2) {
             val x = size.width * i / 3
@@ -221,17 +223,25 @@ private fun GridOverlay() {
 private fun FocusRing(point: Offset?, locked: Boolean) {
     if (point == null) return
     val scale = remember(point) { Animatable(1.4f) }
-    LaunchedEffect(point) { scale.animateTo(1f, tween(200)) }
+    val accent = LocalAccent.current
+    LaunchedEffect(point) { scale.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 500f)) }
     Canvas(Modifier.fillMaxSize()) {
         val c = Offset(point.x * size.width, point.y * size.height)
-        val s = 32.dp.toPx() * scale.value
-        drawRoundRect(
-            if (locked) Amber else Color.White,
-            topLeft = Offset(c.x - s, c.y - s),
-            size = Size(2 * s, 2 * s),
-            cornerRadius = CornerRadius(8.dp.toPx()),
-            style = Stroke(1.5.dp.toPx()),
-        )
+        val s = 34.dp.toPx() * scale.value
+        val r = 14.dp.toPx()
+        val leg = 8.dp.toPx()
+        // four rounded corners; a dark edge keeps them visible on white
+        for ((color, width) in listOf(Color.Black.copy(alpha = 0.3f) to 4.dp.toPx(), (if (locked) accent.main else Color.White) to 2.dp.toPx())) {
+            for (k in 0 until 4) rotate(k * 90f, c) {
+                val path = Path().apply {
+                    moveTo(c.x - s, c.y - s + r + leg)
+                    lineTo(c.x - s, c.y - s + r)
+                    arcTo(Rect(c.x - s, c.y - s, c.x - s + 2 * r, c.y - s + 2 * r), 180f, 90f, false)
+                    lineTo(c.x - s + r + leg, c.y - s)
+                }
+                drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round))
+            }
+        }
     }
 }
 
@@ -250,6 +260,7 @@ private fun BrightnessSlider(engine: CameraEngine, point: Offset) {
         delay(3000)
         alpha.animateTo(0.55f, tween(400))
     }
+    val accent = LocalAccent.current
     val text = if (ui.ev == 0) "" else String.format(Locale.US, "%+.1f", stops)
     Box(
         Modifier.layout { m, c ->
@@ -273,7 +284,7 @@ private fun BrightnessSlider(engine: CameraEngine, point: Offset) {
             val sun = at(ui.ev * ui.caps.evStep)
             val gap = 14.dp.toPx()
             // dark edge first, so it can be seen on a white wall too
-            for ((color, extra) in listOf(Color.Black.copy(alpha = 0.35f) to 1.5.dp.toPx(), Amber to 0f)) {
+            for ((color, extra) in listOf(Color.Black.copy(alpha = 0.35f) to 1.5.dp.toPx(), accent.main to 0f)) {
                 val line = 1.5.dp.toPx() + extra
                 if (sun - gap > top) drawLine(color, Offset(cx, top), Offset(cx, sun - gap), line)
                 if (sun + gap < top + len) drawLine(color, Offset(cx, sun + gap), Offset(cx, top + len), line)
@@ -287,8 +298,8 @@ private fun BrightnessSlider(engine: CameraEngine, point: Offset) {
         }
         // fixed size: must stay inside its place with large system text
         if (text.isNotEmpty()) Text(
-            text, Modifier.background(Scrim, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp), color = Amber, maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
-            style = TextStyle(fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = FontWeight.SemiBold),
+            text, Modifier.background(Scrim, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp), color = accent.main, maxLines = 1, softWrap = false, textAlign = TextAlign.Center,
+            style = LabelStyle.copy(fontSize = with(LocalDensity.current) { 13.dp.toSp() }),
         )
     }
 }

@@ -17,20 +17,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FlashAuto
-import androidx.compose.material.icons.outlined.FlashOff
-import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.FlashlightOff
-import androidx.compose.material.icons.outlined.FlashlightOn
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.RawOff
-import androidx.compose.material.icons.outlined.RawOn
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Timer10
-import androidx.compose.material.icons.outlined.Timer3
-import androidx.compose.material.icons.outlined.TimerOff
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.RawOff
+import androidx.compose.material.icons.rounded.RawOn
+import androidx.compose.material.icons.rounded.Timer10
+import androidx.compose.material.icons.rounded.Timer3
+import androidx.compose.material.icons.rounded.TimerOff
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,10 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.purecam.camera.CameraEngine
@@ -55,7 +52,7 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
-val TopBarHeight = 56.dp
+val TopBarHeight = 64.dp
 
 @Composable
 fun TopBar(
@@ -71,88 +68,81 @@ fun TopBar(
 ) {
     val ui = engine.ui
     Box(
-        Modifier
-            .fillMaxWidth()
-            .background(
-                if (ui.mode.video) Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent))
-                else Brush.verticalGradient(listOf(Color.Black, Color.Black)),
-            )
-            .padding(top = topInset)
-            .height(TopBarHeight)
-            .padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().padding(top = topInset).height(TopBarHeight).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (ui.recording) {
             RecordingTime(ui.recordStart)
             return@Box
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (ui.mode.video) {
-                if (ui.caps.flash) {
-                    BarIcon(
-                        if (ui.torch) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
-                        if (ui.torch) "Torch on" else "Torch off", rot, active = ui.torch,
-                    ) { engine.setTorch(!ui.torch) }
-                } else {
-                    Spacer(Modifier.size(Touch))
-                }
-                val res = when { ui.effRes >= 2160 -> "4K"; ui.effRes >= 1080 -> "FHD"; else -> "HD" }
-                Chip(res, Modifier.turn(rot), "Resolution $res", active = ui.effRes >= 2160, enabled = ui.caps.uhd) {
-                    onVideoReopen(); engine.setVideoRes(if (ui.videoRes == 2160) 1080 else 2160)
-                }
-                Chip("${ui.effFps} fps", Modifier.turn(rot), "${ui.effFps} frames per second", active = ui.effFps == 60) {
-                    if (!ui.caps.fps60 && ui.videoFps == 30) engine.toast("60 fps isn't offered to apps at this resolution on this lens")
-                    else { onVideoReopen(); engine.setVideoFps(if (ui.videoFps == 60) 30 else 60) }
-                }
-                Chip(ui.videoProfile.short, Modifier.turn(rot), "Profile ${ui.videoProfile.title}", active = ui.videoProfile != VideoProfile.STANDARD) {
-                    val all = VideoProfile.entries
-                    engine.setVideoProfile(all[(all.indexOf(ui.videoProfile) + 1) % all.size])
-                }
-            } else {
-                if (ui.caps.flash) {
-                    val (icon, next) = when (ui.flash) {
-                        Flash.OFF -> Icons.Outlined.FlashOff to Flash.AUTO
-                        Flash.AUTO -> Icons.Outlined.FlashAuto to Flash.ON
-                        Flash.ON -> Icons.Outlined.FlashOn to Flash.TORCH
-                        Flash.TORCH -> Icons.Outlined.FlashlightOn to Flash.OFF
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            if (ui.mode.video) VideoControls(engine, rot, onVideoReopen)
+            else {
+                Row(Modifier.glass()) {
+                    if (ui.caps.flash && ui.mode != Mode.NIGHT) FlashButton(engine, rot)
+                    val (icon, next) = when (ui.timer) {
+                        3 -> Icons.Rounded.Timer3 to 10
+                        10 -> Icons.Rounded.Timer10 to 0
+                        else -> Icons.Rounded.TimerOff to 3
                     }
-                    val name = if (ui.flash == Flash.TORCH) "Flash: torch" else "Flash ${ui.flash.name.lowercase()}"
-                    BarIcon(icon, name, rot, active = ui.flash != Flash.OFF) { engine.setFlash(next) }
-                } else {
-                    Spacer(Modifier.size(Touch))
+                    BarIcon(icon, if (ui.timer > 0) "Timer ${ui.timer} seconds" else "Timer off", rot, active = ui.timer > 0) { engine.setTimer(next) }
                 }
-                val (timerIcon, nextTimer) = when (ui.timer) {
-                    3 -> Icons.Outlined.Timer3 to 10
-                    10 -> Icons.Outlined.Timer10 to 0
-                    else -> Icons.Outlined.TimerOff to 3
-                }
-                BarIcon(timerIcon, if (ui.timer > 0) "Timer ${ui.timer} seconds" else "Timer off", rot, active = ui.timer > 0) {
-                    engine.setTimer(nextTimer)
-                }
-                // Fixed slots either side, so nothing shifts when the look name changes or RAW is unavailable
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Chip(
-                        ui.look.title, description = "Look: ${ui.look.title}", active = looksOpen,
-                        icon = Icons.Outlined.Palette, maxWidth = 96, onClick = onLooks,
-                    )
-                }
-                Box(Modifier.width(64.dp), contentAlignment = Alignment.Center) {
-                    if (ui.mode == Mode.PORTRAIT) {
-                        val f = "ƒ" + fmtF(ui.aperture)
-                        Chip(f, Modifier.turn(rot), "Background blur, aperture $f", active = apertureOpen, onClick = onAperture)
-                    } else if (ui.caps.raw) {
-                        BarIcon(if (ui.raw) Icons.Outlined.RawOn else Icons.Outlined.RawOff, if (ui.raw) "RAW on" else "RAW off", rot, active = ui.raw) {
-                            engine.setRaw(!ui.raw)
-                        }
-                    }
-                }
+                Chip(
+                    ui.look.title, description = "Look: ${ui.look.title}", active = looksOpen,
+                    icon = Icons.Rounded.AutoAwesome, maxWidth = 92, onClick = onLooks,
+                )
             }
-            BarIcon(Icons.Outlined.Settings, "Settings", rot, onClick = onSettings)
+            if (ui.mode == Mode.PORTRAIT) {
+                val f = "ƒ" + fmtF(ui.aperture)
+                Chip(f, Modifier.turn(rot), "Background blur, aperture $f", active = apertureOpen, onClick = onAperture)
+            }
+            Row(Modifier.glass()) {
+                if (!ui.mode.video && ui.mode != Mode.PORTRAIT && ui.caps.raw) {
+                    BarIcon(if (ui.raw) Icons.Rounded.RawOn else Icons.Rounded.RawOff, if (ui.raw) "RAW on" else "RAW off", rot, active = ui.raw) {
+                        engine.setRaw(!ui.raw)
+                    }
+                }
+                BarIcon(Icons.Rounded.Tune, "Settings", rot, onClick = onSettings)
+            }
         }
+    }
+}
+
+@Composable
+private fun FlashButton(engine: CameraEngine, rot: () -> Float) {
+    val ui = engine.ui
+    val (icon, next) = when (ui.flash) {
+        Flash.OFF -> Icons.Rounded.FlashOff to Flash.AUTO
+        Flash.AUTO -> Icons.Rounded.FlashAuto to Flash.ON
+        Flash.ON -> Icons.Rounded.FlashOn to Flash.TORCH
+        Flash.TORCH -> Icons.Rounded.FlashlightOn to Flash.OFF
+    }
+    val name = if (ui.flash == Flash.TORCH) "Flash: torch" else "Flash ${ui.flash.name.lowercase()}"
+    BarIcon(icon, name, rot, active = ui.flash != Flash.OFF) { engine.setFlash(next) }
+}
+
+@Composable
+private fun VideoControls(engine: CameraEngine, rot: () -> Float, onVideoReopen: () -> Unit) {
+    val ui = engine.ui
+    if (ui.caps.flash) {
+        Row(Modifier.glass()) {
+            BarIcon(
+                if (ui.torch) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                if (ui.torch) "Torch on" else "Torch off", rot, active = ui.torch,
+            ) { engine.setTorch(!ui.torch) }
+        }
+    }
+    val res = when { ui.effRes >= 2160 -> "4K"; ui.effRes >= 1080 -> "FHD"; else -> "HD" }
+    Chip(res, Modifier.turn(rot), "Resolution $res", active = ui.effRes >= 2160, enabled = ui.caps.uhd) {
+        onVideoReopen(); engine.setVideoRes(if (ui.videoRes == 2160) 1080 else 2160)
+    }
+    Chip("${ui.effFps} fps", Modifier.turn(rot), "${ui.effFps} frames per second", active = ui.effFps == 60) {
+        if (!ui.caps.fps60 && ui.videoFps == 30) engine.toast("60 fps isn't offered to apps at this resolution on this lens")
+        else { onVideoReopen(); engine.setVideoFps(if (ui.videoFps == 60) 30 else 60) }
+    }
+    Chip(ui.videoProfile.short, Modifier.turn(rot), "Profile ${ui.videoProfile.title}", active = ui.videoProfile != VideoProfile.STANDARD) {
+        val all = VideoProfile.entries.filter { (it != VideoProfile.LOG || ui.caps.log) && (it != VideoProfile.HDR || ui.caps.hdrVideo) }
+        engine.setVideoProfile(all[(all.indexOf(ui.videoProfile) + 1) % all.size])
     }
 }
 
@@ -168,14 +158,14 @@ private fun RecordingTime(start: Long) {
     val blink = rememberInfiniteTransition(label = "rec")
     val dot = blink.animateFloat(1f, 0.2f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "dot")
     Row(
-        Modifier.clip(RoundedCornerShape(8.dp)).background(RecordRed).padding(horizontal = 12.dp, vertical = 4.dp),
+        Modifier.clip(CircleShape).background(RecordRed).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).graphicsLayer { alpha = dot.value }.clip(CircleShape).background(Color.White))
         Spacer(Modifier.width(8.dp))
         Text(
             String.format(Locale.US, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60),
-            color = Color.White, style = TitleStyle, fontFamily = FontFamily.Monospace,
+            color = Color.White, style = TitleStyle,
         )
     }
 }

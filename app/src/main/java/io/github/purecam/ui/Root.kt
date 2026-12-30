@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -39,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.purecam.camera.CameraEngine
+import io.github.purecam.camera.Mode
 
 @Composable
 fun PureCamRoot(engine: CameraEngine) {
@@ -63,21 +67,26 @@ fun PureCamRoot(engine: CameraEngine) {
         return
     }
     Column(
-        Modifier.fillMaxSize().background(Color.Black).padding(32.dp),
+        Modifier.fillMaxSize().background(Ink).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Outlined.CameraAlt, null, Modifier.size(72.dp), tint = Amber)
-        Spacer(Modifier.height(20.dp))
-        Text("PureCam needs your camera", style = MaterialTheme.typography.headlineSmall, color = Color.White)
-        Spacer(Modifier.height(10.dp))
+        val accent = accentOf(Mode.PHOTO)
+        Box(Modifier.size(96.dp).clip(RoundedCornerShape(32.dp)).background(accent.brush), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.PhotoCamera, null, Modifier.size(48.dp), tint = accent.on)
+        }
+        Spacer(Modifier.height(28.dp))
+        Text("PureCam needs your camera", style = HeadlineStyle, color = Color.White, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(12.dp))
         Text(
             "Photos are saved straight to your Gallery (DCIM/PureCam). Nothing leaves your phone.",
-            color = Color.White.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center,
+            color = Dim, style = LabelStyle, textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(28.dp))
-        Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
+        Spacer(Modifier.height(32.dp))
+        Button(
+            onClick = { launcher.launch(Manifest.permission.CAMERA) },
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 16.dp),
+        ) { Text("Allow camera", style = TitleStyle) }
         if (asked) {
             TextButton(onClick = {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null)))

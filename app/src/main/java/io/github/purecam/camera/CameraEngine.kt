@@ -28,6 +28,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.media.MediaActionSound
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -97,6 +98,8 @@ data class LensCaps(
     val uhd: Boolean = false,
     val fps60: Boolean = false,
     val log: Boolean = false,
+    /** 10-bit HDR video (HLG). */
+    val hdrVideo: Boolean = false,
 )
 
 /** All state the UI draws. Written from the camera thread and read by Compose. */
@@ -114,6 +117,10 @@ class CamUi {
     var processing by mutableStateOf(false)
     var countdown by mutableIntStateOf(0)
     var shutterBlink by mutableIntStateOf(0)
+    /** Share of a photo's frames taken so far (0..1). */
+    var shotProgress by mutableFloatStateOf(0f)
+    /** The scene is dim enough that Night would clearly help. */
+    var dim by mutableStateOf(false)
     var thumb by mutableStateOf<Bitmap?>(null)
     var lastUri by mutableStateOf<Uri?>(null)
     var lastIsVideo by mutableStateOf(false)
@@ -159,6 +166,8 @@ class CamUi {
     var raw by mutableStateOf(false)
     /** Merge a burst of frames to remove grain. */
     var clean by mutableStateOf(true)
+    /** Add darker frames so bright skies and windows keep their detail. */
+    var hdr by mutableStateOf(true)
     /** What happened in the last multi-frame shot, for the camera report. */
     var lastMerge by mutableStateOf("no multi-frame photo taken yet")
     var grid by mutableStateOf(true)
@@ -202,6 +211,9 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private var openVideo = false
     private var lastIso = 100
     private var lastExposure = 16_666_666L
+    private var lastBoost = 100
+    /** Lenses whose RAW colours could not be matched to the phone's. */
+    private val rawRefused = ConcurrentHashMap.newKeySet<String>()
     private var lastAeState = CameraMetadata.CONTROL_AE_STATE_INACTIVE
     private var afRegion: MeteringRectangle? = null
     private var afResetJob: Job? = null
@@ -246,6 +258,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private var recordPfd: ParcelFileDescriptor? = null
     private var videoSize = Size(1920, 1080)
     private var videoFps = 30
+    private var recordHdr = false
+    private val hdrRefused = ConcurrentHashMap.newKeySet<String>()
 
     init {
         val set = lensSource(cm)
@@ -253,6 +267,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         ui.videoLenses = set.video
         ui.raw = prefs.raw
         ui.clean = prefs.clean
+        ui.hdr = prefs.hdr
         ui.grid = prefs.grid
         ui.sound = prefs.sound
         ui.volumeShutter = prefs.volumeShutter
@@ -432,11 +447,17 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun setUwCorrection(v: Boolean) { ui.uwCorrection = v; prefs.uwCorrection = v; requestPreview() }
     fun setRaw(v: Boolean) { ui.raw = v; prefs.raw = v; reopen() }
     fun setClean(v: Boolean) { ui.clean = v; prefs.clean = v; reopen() }
+    fun setHdr(v: Boolean) { ui.hdr = v; prefs.hdr = v }
     fun setLook(l: Look) { ui.look = l; prefs.look = l; requestPreview() }
     fun setAperture(f: Float) { ui.aperture = f; prefs.aperture = f }
     fun setVideoProfile(p: VideoProfile) {
         if (p == VideoProfile.LOG && !ui.caps.log) { toast("This lens doesn't allow a custom tone curve, so LOG isn't available"); return }
-        ui.videoProfile = p; prefs.videoProfile = p; requestPreview()
+        if (p == VideoProfile.HDR && !ui.caps.hdrVideo) { toast("This phone doesn't let apps record 10-bit HDR on this lens"); return }
+        // 10-bit needs differently built outputs, so the camera has to be reopened
+        val rebuild = ui.mode.video && (p == VideoProfile.HDR) != (ui.videoProfile == VideoProfile.HDR)
+        if (rebuild && ui.recording) return
+        ui.videoProfile = p; prefs.videoProfile = p
+        if (rebuild) reopen() else requestPreview()
     }
     fun setVideoRes(r: Int) { if (ui.recording) return; ui.videoRes = r; prefs.videoRes = r; reopen() }
     fun setVideoFps(f: Int) { if (ui.recording) return; ui.videoFps = f; prefs.videoFps = f; reopen() }
@@ -699,8 +720,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: error("No stream configuration")
         val caps = capsOf(l)
         // RAW is wired up whenever this camera offers it, so it works whichever zoom button opened it
-        val rawWanted = ui.raw && ui.mode != Mode.PORTRAIT &&
-            (caps.raw || ui.lenses.any { it.openId == l.openId && it.physicalId == l.physicalId && capsOf(it).raw })
+        val rawOffered = caps.raw || ui.lenses.any { it.openId == l.openId && it.physicalId == l.physicalId && capsOf(it).raw }
+        val rawWanted = ui.raw && ui.mode != Mode.PORTRAIT && rawOffered
         val video = ui.mode.video
         val outputs = mutableListOf<Surface>()
         // Photo outputs to try, best first. Each entry builds its readers and returns their surfaces.
@@ -718,6 +739,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             t.setDefaultBufferSize(prevSize.width, prevSize.height)
             val ps = Surface(t).also { previewSurface = it }
             outputs += ps
+            recordHdr = ui.videoProfile == VideoProfile.HDR && caps.hdrVideo && l.key !in hdrRefused
             val rs = MediaCodec.createPersistentInputSurface()
             recorderSurface = rs
             val dummy = File(app.cacheDir, "warmup.mp4")
@@ -735,7 +757,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             }
             val raw = {
                 val rs = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
-                ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, 2).also { rawReader = it }.surface
+                ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, if (ui.clean) MAX_RAW + 2 else 2).also { rawReader = it }.surface
             }
             // Full-size YUV frames are the best input for merging; otherwise JPEG frames are used
             val yuvSize = map.getOutputSizes(ImageFormat.YUV_420_888)?.takeIf { it.isNotEmpty() }?.let { pick43(it) }
@@ -748,7 +770,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 if (yuvOk) photoPlans += { listOf(yuv(), raw()) }
                 photoPlans += { listOf(jpeg(), raw()) }
             }
-            if (yuvOk) photoPlans += { listOf(yuv()) }
+            if (yuvOk) {
+                if (rawOffered && !rawWanted) photoPlans += { listOf(yuv(), raw()) }
+                photoPlans += { listOf(yuv()) }
+            }
             photoPlans += { listOf(jpeg()) }
         }
 
@@ -759,7 +784,24 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         openVideo = video
 
         session = if (video) {
-            createSession(dev, outputs, l.physicalId)
+            if (!recordHdr) createSession(dev, outputs, l.physicalId)
+            else try {
+                // the viewfinder can stay in normal colours only if the camera can mix both
+                if (HdrVideo.mixes(ch)) createSession(dev, outputs, l.physicalId, listOf(HdrVideo.STANDARD, HdrVideo.HLG))
+                else createSession(dev, outputs, l.physicalId, listOf(HdrVideo.HLG, HdrVideo.HLG))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                hdrRefused += l.key
+                toast("10-bit HDR didn't start on this lens. Recording in Standard.")
+                main.post { ui.videoProfile = VideoProfile.STANDARD }
+                dev.close()
+                device = null
+                previewSurface?.release(); previewSurface = null
+                recorderSurface?.release(); recorderSurface = null
+                openLocked(l, t)
+                return
+            }
         } else {
             openPhotoSession(dev, outputs, photoPlans, l.physicalId).also {
                 if (rawWanted && rawReader == null) toast("RAW isn't available on this lens; saving JPEG only.")
@@ -829,9 +871,14 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
     }
 
-    private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>, physicalId: String?): CameraCaptureSession =
+    private suspend fun createSession(dev: CameraDevice, surfaces: List<Surface>, physicalId: String?, profiles: List<Long>? = null): CameraCaptureSession =
         suspendCancellableCoroutine { cont ->
-            val outs = surfaces.map { s -> OutputConfiguration(s).apply { if (physicalId != null) setPhysicalCameraId(physicalId) } }
+            val outs = surfaces.mapIndexed { i, s ->
+                OutputConfiguration(s).apply {
+                    if (physicalId != null) setPhysicalCameraId(physicalId)
+                    if (profiles != null && Build.VERSION.SDK_INT >= 33) dynamicRangeProfile = profiles[i]
+                }
+            }
             val cb = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) { if (cont.isActive) cont.resume(s) }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
@@ -904,12 +951,15 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             res.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastIso = it }
             r.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)?.let { lastPreviewEv = it }
             res.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposure = it }
+            res.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST)?.let { lastBoost = it }
             res.get(CaptureResult.CONTROL_AE_STATE)?.let { lastAeState = it }
             val now = SystemClock.uptimeMillis()
             if (now - lastUiUpdate > 250) {
                 lastUiUpdate = now
                 val i = lastIso
                 val e = lastExposure
+                val dim = ShotPlan.dim(Exposure(i, e), ui.dim)
+                if (dim != ui.dim) main.post { ui.dim = dim }
                 val active = res.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
                 val focal = res.get(CaptureResult.LENS_FOCAL_LENGTH) ?: 0f
                 // ISO and shutter speed change all the time and are only shown in Pro
@@ -973,7 +1023,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             fpsRange(ch, videoFps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             if (region != null && (ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
         } else {
-            val flash = if (caps.flash) ui.flash else Flash.OFF
+            val flash = if (caps.flash && ui.mode != Mode.NIGHT) ui.flash else Flash.OFF
             if (manualExposureActive(caps)) {
                 val exp = (ui.exposure ?: lastExposure).coerceIn(caps.expRange)
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -1130,9 +1180,9 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val selected = ui.lens ?: l
         val caps = capsOf(l)
         // The DNG is only saved when the selected zoom button offers RAW
-        val rr = rawReader.takeIf { ui.raw && capsOf(selected).raw }
+        val rr = rawReader.takeIf { ui.raw && ui.mode != Mode.PORTRAIT && capsOf(selected).raw }
         // Auto flash only counts as a flash shot when the scene is dark enough to fire it
-        val flashFires = caps.flash && (ui.flash == Flash.ON ||
+        val flashFires = caps.flash && ui.mode != Mode.NIGHT && (ui.flash == Flash.ON ||
             (ui.flash == Flash.AUTO && !manualExposureActive(caps) && lastAeState == CameraMetadata.CONTROL_AE_STATE_FLASH_REQUIRED))
         if (yuvReader != null || ui.clean) return burstLocked(dev, s, l, rr, caps, flashFires)
 
@@ -1256,8 +1306,28 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
     }
 
+    /** The results of a shot's frames, found by the time stamp they share with their image. */
+    private class Results {
+        private val map = ConcurrentHashMap<Long, CompletableDeferred<TotalCaptureResult>>()
+        private fun slot(t: Long) = map.getOrPut(t) { CompletableDeferred() }
+        fun put(r: TotalCaptureResult) { r.get(CaptureResult.SENSOR_TIMESTAMP)?.let { slot(it).complete(r) } }
+        suspend fun of(img: Image): TotalCaptureResult? = withTimeoutOrNull(1_500) { slot(img.timestamp).await() }
+    }
+
     /**
-     * Shoots several frames with the phone's own smoothing off and merges them (see [FrameMerger]).
+     * RAW frames can be merged when the photo is meant to look natural and shows exactly what the sensor sees:
+     * no digital zoom, and no lens correction that only the phone can do.
+     */
+    private fun rawMergePossible(l: Lens, caps: LensCaps, look: Look): Boolean {
+        val rr = rawReader ?: return false
+        val yr = yuvReader ?: return false
+        return look.natural && caps.raw && l.key !in rawRefused && abs(requestValue(l) - 1f) < 0.02f && softNow <= 1.01f &&
+            !(ui.uwCorrection && l.ratio < 1f) && abs(ratio(Size(rr.width, rr.height)) - ratio(Size(yr.width, yr.height))) < 0.03f
+    }
+
+    /**
+     * Shoots several frames with the phone's own smoothing off and merges them (see [FrameMerger]), followed
+     * by two much darker frames for highlights the normal ones lose (see [Hdr]).
      * With flash only one frame is taken, because the phone fires the flash once.
      *
      * Frames are merged as they arrive, to keep memory low. This returns as soon as the last one has
@@ -1267,64 +1337,71 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         dev: CameraDevice, s: CameraCaptureSession, l: Lens, rr: ImageReader?, caps: LensCaps, flash: Boolean,
     ): (suspend () -> Unit)? {
         val yr = yuvReader
-        val reader = yr ?: jpegReader ?: return null
-        val exposure = if (manualExposureActive(caps)) (ui.exposure ?: lastExposure).coerceIn(caps.expRange) else lastExposure
-        val iso = if (manualExposureActive(caps)) ui.iso ?: lastIso else lastIso
-        val count = when {
-            flash -> 1
-            !BurstPhoto.enoughMemory(reader.width, reader.height) -> 1
-            else -> BurstPhoto.frameCount(iso, exposure).coerceAtMost(MAX_BURST)
-        }
+        val processed = yr ?: jpegReader ?: return null
         val look = ui.look
+        val night = ui.mode == Mode.NIGHT && !flash
+        val manual = manualExposureActive(caps)
+        val metered = Exposure(lastIso, lastExposure)
+        val merging = !flash && BurstPhoto.enoughMemory(processed.width, processed.height)
+        val useRaw = merging && yr != null && rawMergePossible(l, caps, look)
+        val reader = if (useRaw) rawReader!! else processed
+
+        // How the frames are exposed; null = the phone's automatic exposure, held still
+        val steady = pick(l.chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION), CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) != null
+        val nightExposure = if (night && merging && caps.manualSensor) ShotPlan.night(metered, caps.isoRange, caps.expRange, steady, zoomNow) else null
+        val exposure = nightExposure ?: if (manual) Exposure(ui.iso ?: lastIso, (ui.exposure ?: lastExposure).coerceIn(caps.expRange)) else metered
+        val count = when {
+            !merging -> 1
+            nightExposure != null -> ShotPlan.nightFrames(nightExposure)
+            else -> BurstPhoto.frameCount(exposure.iso, exposure.ns)
+        }
+        val dark = if (ui.hdr && count > 1 && ui.mode != Mode.PRO && caps.manualSensor && BurstPhoto.enoughMemory(reader.width, reader.height, highlights = true)) {
+            ShotPlan.dark(exposure, caps.isoRange, caps.expRange)
+        } else null
+        val total = count + if (dark != null) 2 else 0
+
         val portrait = ui.mode == Mode.PORTRAIT
         val aperture = if (portrait) ui.aperture else null
-        val previewSoft = softNow.takeIf { softMatches(l) }
+        val previewSoft = if (useRaw) 1f else softNow.takeIf { softMatches(l) }
         val rotation = sensorRotation(l)
         val time = Date()
-        val autoExposure = !manualExposureActive(caps)
-        val precapture = flash && autoExposure
+        val precapture = flash && !manual
         val images = Channel<Image>(Channel.UNLIMITED)
-        val rawD = CompletableDeferred<Image>()
+        // A second picture of the first frame: the phone's own version to check RAW against, or the RAW file to save
+        val side = if (useRaw) yr else rr
+        val sideD = CompletableDeferred<Image>()
+        val results = Results()
         val firstResult = CompletableDeferred<TotalCaptureResult>()
-        var rawImg: Image? = null
-        main.post { ui.capturing = true }
+        main.post { ui.capturing = true; ui.shotProgress = 0f }
         try {
             if (precapture) precaptureLocked(dev, s)
             reader.acquireLatestImage()?.close()
-            rr?.acquireLatestImage()?.close()
+            side?.acquireLatestImage()?.close()
             reader.setOnImageAvailableListener({ r ->
                 val img = runCatching { r.acquireNextImage() }.getOrNull()
                 if (img != null && !images.trySend(img).isSuccess) img.close()
             }, handler)
-            rr?.setOnImageAvailableListener({ r -> r.acquireNextImage()?.let { if (!rawD.complete(it)) it.close() } }, handler)
+            side?.setOnImageAvailableListener({ r -> r.acquireNextImage()?.let { if (!sideD.complete(it)) it.close() } }, handler)
 
             val playSound = ui.sound
-            val requests = (0 until count).map { i ->
+            val requests = (0 until total).map { i ->
                 val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
                 b.addTarget(reader.surface)
-                if (i == 0) rr?.let { b.addTarget(it.surface) }
+                if (i == 0) side?.let { b.addTarget(it.surface) }
                 applyCommon(b, still = true)
                 b.set(CaptureRequest.JPEG_ORIENTATION, 0) // rotated later, together with the look
-                if (count > 1) {
-                    // Untouched frames merge best: smoothing first would throw away detail
-                    pick(l.chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
-                        CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST,
-                    )?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
-                    pick(l.chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CameraMetadata.EDGE_MODE_OFF, CameraMetadata.EDGE_MODE_FAST)
-                        ?.let { b.set(CaptureRequest.EDGE_MODE, it) }
-                    if (!look.natural) pick(l.chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES), CameraMetadata.DISTORTION_CORRECTION_MODE_FAST)
-                        ?.let { b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, it) }
-                    // Same brightness and colour in every frame
-                    if (autoExposure) {
-                        if (ui.flash == Flash.AUTO) b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-                        if (l.chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
-                    }
-                    if (l.chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                if (total > 1) untouched(b, l, look, lockExposure = !manual)
+                if (useRaw) {
+                    val modes = l.chars.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES)
+                    pick(modes, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)?.let { b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, it) }
                 }
+                val own = if (i >= count) dark!!.first else nightExposure
+                if (own != null) expose(b, l, own)
                 b.build()
             }
             var started = false
             val cb = object : CameraCaptureSession.CaptureCallback() {
+                private var done = 0
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                     if (started) return
                     started = true
@@ -1332,35 +1409,91 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     main.post { ui.shutterBlink++ }
                 }
                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                    results.put(result)
                     firstResult.complete(result)
+                    done++
+                    val part = done / total.toFloat()
+                    // once every frame is exposed the phone may move again
+                    main.post { ui.shotProgress = part; if (part >= 1f) ui.processing = true }
                 }
             }
-            if (count > 1) s.captureBurst(requests, cb, handler) else s.capture(requests[0], cb, handler)
+            // Never more frames in flight than the camera has buffers for; each one that is done makes room for the next
+            val first = min(total, reader.maxImages - 2)
+            val next = AtomicInteger(first)
+            fun more() {
+                val i = next.getAndIncrement()
+                if (i < total) runCatching { s.capture(requests[i], cb, handler) }
+            }
+            if (first > 1) s.captureBurst(requests.take(first), cb, handler) else s.capture(requests[0], cb, handler)
 
-            val waitMs = 4_000L + exposure / 1_000_000L * 2
+            val waitMs = 4_000L + exposure.ns / 1_000_000L * 2
             val t0 = SystemClock.elapsedRealtime()
             val framesTaken = CompletableDeferred<Unit>()
+            val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
             val merged = scope.async(Dispatchers.Default) {
                 try {
                     var merger: FrameMerger? = null
                     val waiting = ArrayList<YuvFrame>()
+                    val darkFrames = ArrayList<YuvFrame>()
+                    var darkRatio = dark?.second ?: 1f
+                    var format: RawFormat? = null
+                    var firstLight = 0.0
                     val toCompare = min(3, count)
                     var got = 0
-                    while (got < count) {
+                    var kept = 0
+                    var source = if (useRaw) "RAW" else if (yr != null) "YUV" else "JPEG"
+                    while (got < total) {
                         val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
+                        var refused = false
+                        var light = 0.0
                         val frame = try {
-                            if (yr != null) BurstPhoto.fromImage(img)
-                            else {
-                                val buf = img.planes[0].buffer
-                                BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+                            val res = results.of(img)
+                            light = res?.let { r -> (r.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toDouble() * (r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) } ?: 0.0
+                            if (!useRaw) {
+                                if (yr != null) BurstPhoto.fromImage(img)
+                                else {
+                                    val buf = img.planes[0].buffer
+                                    BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+                                }
+                            } else if (got == 0) {
+                                if (rr != null && res != null) saveRaw(name, l, res, img, rotation)
+                                val checked = firstRaw(l, img, res, withTimeoutOrNull(3_000) { sideD.await() })
+                                format = checked.second
+                                refused = format == null
+                                checked.first
+                            } else {
+                                RawDeveloper.develop(RawSource.rows(img), format!!)
                             }
                         } finally {
                             img.close()
                         }
+                        if (refused) {
+                            // Colours didn't match: save the phone's own version now and don't try RAW on this lens again
+                            source = "YUV, RAW refused"
+                            next.set(total)
+                            waiting += frame
+                            kept++; got++
+                            break
+                        }
+                        more()
+                        if (got == 0) firstLight = light
+                        val kind = when {
+                            firstLight > 0 && light > 0 -> ShotPlan.kind(firstLight, light)
+                            got < count -> ShotPlan.Kind.NORMAL
+                            else -> ShotPlan.Kind.DARK
+                        }
                         got++
-                        if (got == count) {
-                            framesTaken.complete(Unit) // the camera is free again
-                            main.post { ui.processing = true } // the phone may move again now
+                        if (got == total) framesTaken.complete(Unit) // the camera is free again
+                        when (kind) {
+                            ShotPlan.Kind.UNUSABLE -> continue
+                            ShotPlan.Kind.DARK -> {
+                                if (dark != null && darkFrames.size < 2) {
+                                    darkFrames += frame
+                                    if (light > 0) darkRatio = (firstLight / light).toFloat()
+                                }
+                                continue
+                            }
+                            ShotPlan.Kind.NORMAL -> kept++
                         }
                         val m = merger
                         if (m != null) { m.add(frame); continue }
@@ -1374,22 +1507,36 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     main.post { ui.processing = true }
                     val m = merger ?: if (waiting.isNotEmpty()) startMerge(waiting) else error("The camera didn't deliver a picture")
                     waiting.clear()
+                    merger = null
                     val grain = m.noise()
                     val used = m.averageFrames()
                     val uneven = m.unevenness()
+                    val base = m.result()
+                    val burnt = Hdr.burnt(base)
+                    val hdr = if (darkFrames.isNotEmpty() && burnt > Hdr.WORTH_IT) {
+                        val d = FrameMerger(darkFrames[0])
+                        for (k in 1 until darkFrames.size) d.add(darkFrames[k])
+                        darkFrames.clear()
+                        Hdr.combine(base, d.result(), darkRatio)
+                    } else null
+                    darkFrames.clear()
                     // Unsharpened sensor data is always a little soft: Natural gets a light touch, the other looks more
-                    val out = if (look.natural) m.finish(luma = 1f, sharpen = 0.3f) else m.finish(luma = 1f, sharpen = 0.6f)
-                    merger = null
-                    val bmp = BurstPhoto.toBitmap(out)
+                    val (bmp, gpu) = BurstPhoto.finish(Finish(base, hdr, luma = 1f, sharpen = if (look.natural) 0.3f else 0.6f))
                     val result = withTimeoutOrNull(2_000) { firstResult.await() }
                     val soft = previewSoft ?: result?.let { ignoredZoom(requests[0], it, l) } ?: 1f
                     val res = PhotoProcessor.render(app, bmp, rotation, look, aperture, soft) { ex ->
                         if (result != null) BurstPhoto.writeExif(ex, result, l.chars, time)
                     }
                     if (!res.personFound) toast("No person found, so the photo was saved without background blur")
+                    val highlights = when {
+                        hdr != null -> String.format(Locale.US, "HDR +%.1f stops (x%.1f)", hdr.range, hdr.k)
+                        dark == null -> "no HDR frames"
+                        else -> String.format(Locale.US, "HDR not needed (%.1f%% white)", burnt * 100)
+                    }
                     val info = String.format(
-                        Locale.US, "%s, %d of %d frames (%s), %.1f used per pixel, ISO %d, frame noise %.1f, local noise up to %.1fx, %.1f s",
-                        look.title, got, count, if (yr != null) "YUV" else "JPEG", used, iso, grain, uneven, (SystemClock.elapsedRealtime() - t0) / 1000f,
+                        Locale.US, "%s%s, %d of %d frames (%s), %.1f used per pixel, ISO %d, %.1f ms, frame noise %.1f, local noise up to %.1fx, %s, finished on %s, %.1f s",
+                        look.title, if (night) " at night" else "", kept, count, source, used, exposure.iso, exposure.ns / 1e6, grain, uneven, highlights,
+                        if (gpu) "GPU" else "CPU (${GpuFinisher.problem})", (SystemClock.elapsedRealtime() - t0) / 1000f,
                     )
                     main.post { ui.lastMerge = info }
                     res.jpeg
@@ -1399,12 +1546,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             }
             framesTaken.await()
 
-            val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
             // The RAW image belongs to the camera's reader, so it is written before the camera is released
-            if (rr != null) {
-                rawImg = withTimeoutOrNull(10_000) { rawD.await() }
+            if (!useRaw && rr != null) {
+                val raw = withTimeoutOrNull(10_000) { sideD.await() }
                 val result = withTimeoutOrNull(2_000) { firstResult.await() }
-                val raw = rawImg
                 if (raw != null && result != null) saveRaw(name, l, result, raw, rotation)
             }
 
@@ -1429,12 +1574,61 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             return null
         } finally {
             runCatching { reader.setOnImageAvailableListener(null, null) }
-            runCatching { rr?.setOnImageAvailableListener(null, null) }
+            runCatching { side?.setOnImageAvailableListener(null, null) }
             images.close()
             while (true) { (images.tryReceive().getOrNull() ?: break).close() }
-            rawImg?.close()
+            if (!sideD.isCompleted) sideD.cancel()
+            else runCatching { sideD.getCompleted().close() }
             if (precapture) startPreviewLocked()
         }
+    }
+
+    /** Frames that will be merged: no smoothing or sharpening, which would throw away detail, and one brightness and colour. */
+    private fun untouched(b: CaptureRequest.Builder, l: Lens, look: Look, lockExposure: Boolean) {
+        pick(l.chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+            CameraMetadata.NOISE_REDUCTION_MODE_OFF, CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL, CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+        )?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+        pick(l.chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CameraMetadata.EDGE_MODE_OFF, CameraMetadata.EDGE_MODE_FAST)
+            ?.let { b.set(CaptureRequest.EDGE_MODE, it) }
+        if (!look.natural) pick(l.chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES), CameraMetadata.DISTORTION_CORRECTION_MODE_FAST)
+            ?.let { b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, it) }
+        if (lockExposure) {
+            if (ui.flash == Flash.AUTO) b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            if (l.chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+        }
+        if (l.chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+    }
+
+    private fun expose(b: CaptureRequest.Builder, l: Lens, e: Exposure) {
+        b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+        b.set(CaptureRequest.SENSOR_SENSITIVITY, e.iso)
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, e.ns)
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, max(e.ns, 33_333_333L))
+        // Extra brightening the phone added after the sensor has to stay the same
+        if (CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST in l.chars.availableCaptureRequestKeys) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, lastBoost)
+    }
+
+    /**
+     * Develops the first RAW frame and compares it with the phone's own version of the same frame. Small
+     * differences in brightness and colour are corrected. If they don't match, the phone's version is
+     * returned without a format, and this lens merges processed frames from now on.
+     */
+    private fun firstRaw(l: Lens, img: Image, res: TotalCaptureResult?, phone: Image?): Pair<YuvFrame, RawFormat?> {
+        val own = phone?.let { BurstPhoto.fromImage(it) }
+        val format = if (res != null) RawSource.format(l.chars, res, img.width, img.height) else null
+        if (format != null && own != null) {
+            val frame = RawDeveloper.develop(RawSource.rows(img), format)
+            val gain = RawDeveloper.compare(frame, own)
+            if (gain != null && gain.all { it in 0.4f..2.5f }) {
+                Log.d("PureCam", "RAW matches the phone's picture within ${gain.joinToString { "%.2f".format(Locale.US, it) }}")
+                if (gain.all { abs(it - 1f) < 0.04f }) return frame to format
+                val fixed = RawSource.scaled(format, gain)
+                return RawDeveloper.develop(RawSource.rows(img), fixed) to fixed
+            }
+            Log.w("PureCam", "RAW not used on ${l.key}: colours differ by ${gain?.joinToString()}")
+        }
+        rawRefused += l.key
+        return (own ?: error("The camera didn't deliver a picture")) to null
     }
 
     /** Uses the sharpest frame as the reference and merges the others into it. */
@@ -1494,7 +1688,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             hi -> 30_000_000
             else -> 20_000_000
         }
-        return if (ui.codec == Codec.HEVC) (h264 * 0.7f).toInt() else h264
+        return if (ui.codec == Codec.HEVC || recordHdr) (h264 * 0.7f).toInt() else h264
     }
 
     @Suppress("DEPRECATION")
@@ -1507,7 +1701,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         r.setVideoEncodingBitRate(bitrate())
         r.setVideoFrameRate(videoFps)
         r.setVideoSize(videoSize.width, videoSize.height)
-        r.setVideoEncoder(if (ui.codec == Codec.HEVC) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264)
+        r.setVideoEncoder(if (ui.codec == Codec.HEVC || recordHdr) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264)
+        if (recordHdr) r.setVideoEncodingProfileLevel(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, HdrVideo.level(videoSize, videoFps))
         if (audio) {
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioSamplingRate(48_000)
@@ -1626,6 +1821,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             uhd = uhd,
             fps60 = supports60(l, if (uhd && ui.videoRes == 2160) Size(3840, 2160) else Size(1920, 1080)),
             log = CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in tm,
+            hdrVideo = HdrVideo.offered(ch, if (uhd && ui.videoRes == 2160) Size(3840, 2160) else Size(1920, 1080)),
         )
     }
 
@@ -1695,7 +1891,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
     private companion object {
         private const val BUSY = "Camera is busy. Close other camera apps and try again."
-        /** Most frames merged into one photo. */
+        /** Most processed and RAW frames the camera may be busy with at once. */
         const val MAX_BURST = 8
+        const val MAX_RAW = 6
     }
 }

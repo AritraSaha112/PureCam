@@ -74,8 +74,10 @@ fun ProChips(engine: CameraEngine, selected: ProControl?, onSelect: (ProControl)
         Readout("This lens has no manual controls")
         return
     }
+    val accent = LocalAccent.current
+    val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         controls.forEach { p ->
@@ -83,17 +85,16 @@ fun ProChips(engine: CameraEngine, selected: ProControl?, onSelect: (ProControl)
             val value = valueText(engine, p)
             Column(
                 Modifier
-                    .widthIn(min = 56.dp)
-                    .heightIn(min = Touch)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Scrim)
+                    .widthIn(min = 60.dp)
+                    .heightIn(min = 52.dp)
+                    .then(if (active) Modifier.clip(shape).background(accent.brush) else Modifier.glass(shape))
                     .selectable(selected = active) { onSelect(p) }
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(p.title, color = if (active) Amber else Dim, style = TinyStyle, maxLines = 1)
-                Text(value, color = if (active) Amber else Color.White, style = LabelStyle, maxLines = 1)
+                Text(p.title, color = if (active) accent.on.copy(alpha = 0.7f) else Dim, style = TinyStyle, maxLines = 1)
+                Text(value, color = if (active) accent.on else Color.White, style = LabelStyle, maxLines = 1)
             }
         }
     }

@@ -34,12 +34,27 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cameraswitch
-import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -54,7 +69,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,8 +81,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.purecam.camera.CameraEngine
+import io.github.purecam.camera.Flash
 import io.github.purecam.camera.Mode
 import java.util.Locale
 import kotlin.math.abs
@@ -76,7 +90,7 @@ import kotlin.math.hypot
 
 private val SideButton = 56.dp
 
-/** All modes are always visible; the selected one is amber. */
+/** All modes are always visible. A pill in the mode's colours slides to the selected one. */
 @Composable
 fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
     val ui = engine.ui
@@ -84,30 +98,57 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
     // While frames are being taken the row says so instead; it keeps its place either way
     val holdStill = ui.capturing && !ui.processing && ui.clean && !ui.mode.video
     val hidden = ui.recording || holdStill
-    val style = LabelStyle.copy(shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 6f), letterSpacing = 1.sp)
+    val haptic = LocalHapticFeedback.current
+    val spots = remember { mutableStateMapOf<Mode, Pair<Float, Float>>() } // left edge and width
+    val target = spots[selected]
+    val glide = spring<Float>(dampingRatio = 0.8f, stiffness = 500f)
+    val left = animateFloatAsState(target?.first ?: 0f, glide, label = "pillLeft")
+    val width = animateFloatAsState(target?.second ?: 0f, glide, label = "pillWidth")
+    val accent = LocalAccent.current
+    val main = animateColorAsState(accent.main, tween(300), label = "pillMain")
+    val second = animateColorAsState(accent.second, tween(300), label = "pillSecond")
     Box(Modifier.fillMaxWidth().heightIn(min = Touch), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).graphicsLayer { alpha = if (hidden) 0f else 1f },
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier
+                .graphicsLayer { alpha = if (hidden) 0f else 1f }
+                .glass()
+                .padding(horizontal = 5.dp)
+                .drawBehind {
+                    if (width.value <= 0f) return@drawBehind
+                    val inset = 5.dp.toPx()
+                    val h = size.height - 2 * inset
+                    drawRoundRect(
+                        Brush.linearGradient(listOf(main.value, second.value), Offset(left.value, 0f), Offset(left.value + width.value, h)),
+                        Offset(left.value, inset), Size(width.value, h), CornerRadius(h / 2),
+                    )
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Mode.entries.forEach { m ->
                 val sel = m == selected
-                val color by animateColorAsState(if (sel) Amber else Color.White, tween(200), label = "modeColor")
+                val color by animateColorAsState(if (sel) Ink else Color.White.copy(alpha = 0.85f), tween(200), label = "modeColor")
                 Box(
                     Modifier
                         .heightIn(min = Touch)
                         .widthIn(min = Touch)
-                        .clip(CircleShape)
-                        .selectable(selected = sel, enabled = !hidden, role = Role.Tab) { onSelect(m) }
-                        .padding(horizontal = 8.dp),
+                        .onPlaced { spots[m] = it.positionInParent().x to it.size.width.toFloat() }
+                        .selectable(
+                            selected = sel, enabled = !hidden, role = Role.Tab,
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        ) {
+                            if (!sel) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(m)
+                        }
+                        .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(m.label, color = color, style = style, maxLines = 1, softWrap = false)
+                    Text(m.label, color = color, style = LabelStyle, maxLines = 1, softWrap = false)
                 }
             }
         }
-        if (holdStill) Text("Hold still", color = Color.White, style = style)
+        if (holdStill) {
+            Text("Hold still", Modifier.glass().padding(horizontal = 18.dp, vertical = 9.dp), color = accent.main, style = LabelStyle)
+        }
     }
 }
 
@@ -115,42 +156,50 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
 fun ShutterRow(engine: CameraEngine, rot: () -> Float, onFlip: () -> Unit) {
     val ui = engine.ui
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 36.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         LastCapture(engine, rot)
         ShutterButton(engine, rot)
         val canFlip = ui.lenses.any { it.front } && ui.lenses.any { !it.front } && !ui.recording
+        var turns by remember { mutableIntStateOf(0) }
+        val spin = animateFloatAsState(turns * -180f, spring(dampingRatio = 0.7f, stiffness = 200f), label = "flip")
         Box(
             Modifier
                 .size(SideButton)
                 .alpha(if (canFlip) 1f else 0f)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .clickable(enabled = canFlip, role = Role.Button, onClick = onFlip)
+                .glass()
+                .clickable(enabled = canFlip, role = Role.Button) { turns++; onFlip() }
                 .semantics { contentDescription = "Switch camera" },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Cameraswitch, null, Modifier.turn(rot), tint = Color.White)
+            Icon(Icons.Rounded.Cached, null, Modifier.size(26.dp).turn { rot() + spin.value }, tint = Color.White)
         }
     }
 }
 
-/** Thumbnail of the last photo / video; opens it in the gallery. */
+/** Thumbnail of the last photo / video; opens it in the gallery. A new one pops in. */
 @Composable
 private fun LastCapture(engine: CameraEngine, rot: () -> Float) {
     val ui = engine.ui
     val ctx = LocalContext.current
     val image = remember(ui.thumb) { ui.thumb?.asImageBitmap() }
+    val pop = remember { Animatable(1f) }
+    LaunchedEffect(image) {
+        if (image == null) return@LaunchedEffect
+        pop.snapTo(0.82f)
+        pop.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 400f))
+    }
+    val shape = RoundedCornerShape(18.dp)
     Box(
         Modifier
             .size(SideButton)
             .alpha(if (ui.recording) 0f else 1f)
-            .turn(rot)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.12f))
-            .border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+            .graphicsLayer { rotationZ = rot(); scaleX = pop.value; scaleY = pop.value }
+            .clip(shape)
+            .background(Surface2)
+            .border(2.dp, Color.White.copy(alpha = 0.9f), shape)
             .clickable(enabled = ui.lastUri != null && !ui.recording, role = Role.Button) {
                 ui.lastUri?.let { uri ->
                     runCatching {
@@ -165,13 +214,13 @@ private fun LastCapture(engine: CameraEngine, rot: () -> Float) {
         contentAlignment = Alignment.Center,
     ) {
         if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(Icons.Outlined.PhotoLibrary, null, tint = Color.White.copy(alpha = 0.7f))
+        else Icon(Icons.Rounded.PhotoLibrary, null, tint = Dim)
     }
 }
 
 /**
- * White circle for photos, red for video (a rounded square while recording). A thin ring runs round
- * it while a photo is taken and processed, so nothing has to cover the picture.
+ * A ring in the mode's two colours round a white disc (red for video, a rounded square while recording).
+ * The ring fills up while frames are taken and turns while the photo is being finished.
  */
 @Composable
 private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
@@ -179,24 +228,36 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val press = animateFloatAsState(if (pressed) 0.9f else 1f, tween(90), label = "press")
+    val press = animateFloatAsState(if (pressed) 0.88f else 1f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "press")
     val video = ui.mode.video
     val busy = ui.capturing || ui.processing
     val enabled = ui.ready && (video || !ui.capturing)
-    val inner by animateDpAsState(if (ui.recording) 28.dp else 60.dp, tween(180), label = "inner")
-    val corner by animateDpAsState(if (ui.recording) 6.dp else 30.dp, tween(180), label = "corner")
-    val fill by animateColorAsState(if (video) RecordRed else Color.White, tween(200), label = "fill")
+    val inner by animateDpAsState(if (ui.recording) 32.dp else 64.dp, spring(dampingRatio = 0.7f, stiffness = 500f), label = "inner")
+    val corner by animateDpAsState(if (ui.recording) 9.dp else 32.dp, tween(200), label = "corner")
+    val fill by animateColorAsState(if (video) RecordRed else Color.White, tween(250), label = "fill")
+    val accent = LocalAccent.current
+    val main = animateColorAsState(accent.main, tween(300), label = "ringMain")
+    val second = animateColorAsState(accent.second, tween(300), label = "ringSecond")
+    val progress = animateFloatAsState(if (ui.capturing && !ui.processing) ui.shotProgress else 0f, tween(120), label = "progress")
     val name = when {
         ui.recording -> "Stop recording"
         video -> "Start recording"
         busy -> "Processing photo"
         else -> "Take photo"
     }
-    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(88.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(84.dp)) {
+            val w = 4.5.dp.toPx()
+            val ring = Brush.sweepGradient(listOf(main.value, second.value, main.value))
+            val stroke = Stroke(w, cap = StrokeCap.Round)
+            drawCircle(ring, radius = (size.minDimension - w) / 2, style = stroke, alpha = if (busy) 0.25f else 1f)
+            if (progress.value > 0f) drawArc(
+                ring, -90f, 360f * progress.value, false, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), style = stroke,
+            )
+        }
         Box(
             Modifier
                 .size(76.dp)
-                .border(3.dp, Color.White.copy(alpha = if (busy) 0.3f else 1f), CircleShape)
                 .clip(CircleShape)
                 .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -210,25 +271,43 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
                     .background(if (enabled) fill else fill.copy(alpha = 0.4f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!video && ui.timer > 0 && !busy) Icon(Icons.Outlined.Timer, null, Modifier.turn(rot), tint = Color.Black)
+                val icon = when {
+                    video || busy -> null
+                    ui.timer > 0 -> Icons.Rounded.Timer
+                    ui.mode == Mode.NIGHT -> Icons.Rounded.DarkMode
+                    else -> null
+                }
+                if (icon != null) Icon(icon, null, Modifier.turn(rot), tint = Ink)
             }
         }
-        if (busy) BusyArc()
+        if (ui.processing || (ui.capturing && !ui.clean)) BusyArc(accent)
     }
 }
 
 /** A fixed-length arc turning on the shutter's outer ring, so it is as visible in every frame. */
 @Composable
-private fun BusyArc() {
+private fun BusyArc(accent: Accent) {
     val turn = rememberInfiniteTransition(label = "busy")
-        .animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "turn")
-    Canvas(Modifier.size(76.dp).graphicsLayer { rotationZ = turn.value }) {
-        val w = 3.dp.toPx()
+        .animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    Canvas(Modifier.size(84.dp).graphicsLayer { rotationZ = turn.value }) {
+        val w = 4.5.dp.toPx()
         drawArc(
-            Amber, startAngle = -90f, sweepAngle = 100f, useCenter = false,
+            accent.main, startAngle = -90f, sweepAngle = 100f, useCenter = false,
             topLeft = Offset(w / 2, w / 2), size = Size(size.width - w, size.height - w),
             style = Stroke(w, cap = StrokeCap.Round),
         )
+    }
+}
+
+/** Offered when the scene is so dim that Night gives a clearly better photo. */
+@Composable
+fun NightHint(engine: CameraEngine, onNight: () -> Unit) {
+    val ui = engine.ui
+    AnimatedVisibility(
+        ui.dim && ui.mode == Mode.PHOTO && !ui.capturing && ui.flash == Flash.OFF && ui.lens?.front == false,
+        enter = fadeIn() + scaleIn(initialScale = 0.9f), exit = fadeOut(),
+    ) {
+        ModeColours(Mode.NIGHT) { Chip("Dark here? Use Night", icon = Icons.Rounded.DarkMode, active = true, onClick = onNight) }
     }
 }
 
@@ -250,7 +329,7 @@ fun TelephotoAction(engine: CameraEngine) {
         externalUri = null
     }
     if (!show) return
-    Chip("3× telephoto", description = "Shoot with the 3× telephoto in Samsung Camera", icon = Icons.Outlined.OpenInNew) {
+    Chip("3× telephoto", description = "Shoot with the 3× telephoto in Samsung Camera", icon = Icons.AutoMirrored.Rounded.OpenInNew) {
         val video = ui.mode.video
         val uri = engine.createExternalTarget(video) ?: return@Chip
         externalUri = uri.toString()

@@ -10,13 +10,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** One photo as separate 8-bit planes: full-size luma, half-size chroma. Width and height are even. */
-class YuvFrame(val w: Int, val h: Int) {
+/**
+ * One photo as separate planes: full-size luma, half-size chroma. Width and height are even.
+ * Values are 8-bit steps × [FP] (12 bits), so RAW frames and merged results keep their finer gradations.
+ */
+class YuvFrame(val w: Int, val h: Int, val curve: Curve = Curve.SRGB) {
     val cw = w / 2
     val ch = h / 2
-    val y = ByteArray(w * h)
-    val u = ByteArray(cw * ch)
-    val v = ByteArray(cw * ch)
+    val y = ShortArray(w * h)
+    val u = ShortArray(cw * ch)
+    val v = ShortArray(cw * ch)
 
     /** Average luma gradient on a sparse grid; higher = sharper. Used to pick the reference frame. */
     fun sharpness(): Double {
@@ -28,8 +31,8 @@ class YuvFrame(val w: Int, val h: Int) {
             while (i < w * 7 / 8) {
                 val p = j * w + i
                 // two pixels apart, so noise counts less than real edges
-                val gx = (y[p + 2].toInt() and 255) - (y[p - 2].toInt() and 255)
-                val gy = (y[p + 2 * w].toInt() and 255) - (y[p - 2 * w].toInt() and 255)
+                val gx = y[p + 2] - y[p - 2]
+                val gy = y[p + 2 * w] - y[p - 2 * w]
                 s += (gx * gx + gy * gy).toLong()
                 n++
                 i += 3
@@ -38,6 +41,21 @@ class YuvFrame(val w: Int, val h: Int) {
         }
         return if (n == 0) 0.0 else s.toDouble() / n
     }
+}
+
+/** 12-bit values are 8-bit steps × 16. */
+internal const val FP = 16
+/** Noise is measured for each of [BINS] brightness levels. */
+internal const val BIN_SHIFT = 4
+internal const val BINS = 256 shr BIN_SHIFT
+
+/** Brightness 0..255 of a 12-bit value (RAW frames can be a little below black or above white). */
+internal fun level(v: Short): Int = (v / FP).coerceIn(0, 255)
+
+internal fun gray(y: ShortArray): ByteArray {
+    val out = ByteArray(y.size)
+    Rows.run(y.size) { a, b -> for (p in a until b) out[p] = level(y[p]).toByte() }
+    return out
 }
 
 /** Small helper that splits row ranges over all processor cores. */
@@ -58,6 +76,134 @@ internal object Rows {
     fun run(n: Int, body: (Int, Int) -> Unit) { map(n, body) }
 }
 
+/** Finds how far each part of one picture moved against another. */
+internal object Align {
+    /** Side of the tiles that move on their own, in pixels. */
+    const val TILE = 32
+    class Plane(val w: Int, val h: Int, val d: ByteArray)
+
+    /** [gray] and four half-size steps below it. */
+    fun pyramid(w: Int, h: Int, gray: ByteArray): List<Plane> {
+        val out = mutableListOf(Plane(w, h, gray))
+        repeat(4) {
+            val s = out.last()
+            val nw = s.w / 2
+            val nh = s.h / 2
+            if (nw < 48 || nh < 48) return out
+            val d = ByteArray(nw * nh)
+            Rows.run(nh) { a, b ->
+                for (j in a until b) {
+                    var p = 2 * j * s.w
+                    for (i in 0 until nw) {
+                        d[j * nw + i] = (((s.d[p].toInt() and 255) + (s.d[p + 1].toInt() and 255) +
+                            (s.d[p + s.w].toInt() and 255) + (s.d[p + s.w + 1].toInt() and 255) + 2) shr 2).toByte()
+                        p += 2
+                    }
+                }
+            }
+            out += Plane(nw, nh, d)
+        }
+        return out
+    }
+
+    /** Sum of absolute differences between a reference window and the shifted other frame. */
+    private fun sad(r: Plane, a: Plane, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int, limit: Int): Int {
+        // keep the shifted window inside the other frame
+        val xs = max(x0, -dx)
+        val xe = min(x1, a.w - dx)
+        val ys = max(y0, -dy)
+        val ye = min(y1, a.h - dy)
+        val full = (x1 - x0) * ((y1 - y0 + step - 1) / step)
+        val area = max(0, xe - xs) * ((max(0, ye - ys) + step - 1) / step)
+        if (area < full / 2) return Int.MAX_VALUE
+        var s = 0
+        var j = ys
+        while (j < ye) {
+            var p = j * r.w + xs
+            var q = (j + dy) * a.w + xs + dx
+            for (i in xs until xe) {
+                s += abs((r.d[p++].toInt() and 255) - (a.d[q++].toInt() and 255))
+            }
+            if (area == full && s >= limit) return s
+            j += step
+        }
+        return if (area == full) s else (s.toLong() * full / area).toInt()
+    }
+
+    /** Motion of each [TILE]-pixel tile, in full-size pixels: x in the low half, y in the high half. */
+    fun motion(refPyr: List<Plane>, ap: List<Plane>): Array<IntArray> {
+        val top = refPyr.size - 1
+
+        // whole-image shift at the coarsest level
+        val r = refPyr[top]
+        val a = ap[top]
+        val reach = min(8, min(r.w, r.h) / 6)
+        val best = Rows.map(2 * reach + 1) { from, to ->
+            var bs = Int.MAX_VALUE
+            var bx = 0
+            var by = 0
+            for (dy in from - reach until to - reach) for (dx in -reach..reach) {
+                val s = sad(r, a, reach, reach, r.w - reach, r.h - reach, dx, dy, 1, Int.MAX_VALUE)
+                if (s < bs) { bs = s; bx = dx; by = dy }
+            }
+            Triple(bs, bx, by)
+        }.minByOrNull { it.first }.let { b ->
+            // Nothing to hold on to (plain sky, darkness): don't invent a movement
+            val still = sad(r, a, reach, reach, r.w - reach, r.h - reach, 0, 0, 1, Int.MAX_VALUE)
+            if (b == null || b.first >= still * 0.98f) Triple(still, 0, 0) else b
+        }
+
+        var px = IntArray(1) { best.second }
+        var py = IntArray(1) { best.third }
+        var pcols = 1
+        var prows = 1
+        for (level in top downTo 0) {
+            val rp = refPyr[level]
+            val al = ap[level]
+            val tile = if (level == 0) TILE else 16
+            val pad = tile / 2
+            val cols = (rp.w + tile - 1) / tile
+            val rows = (rp.h + tile - 1) / tile
+            val nx = IntArray(cols * rows)
+            val ny = IntArray(cols * rows)
+            val first = level == top
+            val radius = if (level == 0) 1 else 2
+            val step = if (level == 0) 4 else 2
+            val ppx = px
+            val ppy = py
+            val pc = pcols
+            val pr = prows
+            Rows.run(rows) { from, to ->
+                for (tj in from until to) for (ti in 0 until cols) {
+                    val x0 = max(0, ti * tile - pad)
+                    val y0 = max(0, tj * tile - pad)
+                    val x1 = min(rp.w, (ti + 1) * tile + pad)
+                    val y1 = min(rp.h, (tj + 1) * tile + pad)
+                    val mul = if (first) 1 else 2
+                    val ci = if (first) 0 else (ti * pc / cols).coerceAtMost(pc - 1)
+                    val cj = if (first) 0 else (tj * pr / rows).coerceAtMost(pr - 1)
+                    val sx = ppx[cj * pc + ci] * mul
+                    val sy = ppy[cj * pc + ci] * mul
+                    var bx = sx
+                    var by = sy
+                    val centre = sad(rp, al, x0, y0, x1, y1, sx, sy, step, Int.MAX_VALUE)
+                    // A different shift must be clearly better. Otherwise flat areas would lock on to the noise itself.
+                    var bs = if (centre == Int.MAX_VALUE) centre else (centre * 0.96f).toInt()
+                    for (dy in -radius..radius) for (dx in -radius..radius) {
+                        if (dx == 0 && dy == 0) continue
+                        val s = sad(rp, al, x0, y0, x1, y1, sx + dx, sy + dy, step, bs)
+                        if (s < bs) { bs = s; bx = sx + dx; by = sy + dy }
+                    }
+                    nx[tj * cols + ti] = bx
+                    ny[tj * cols + ti] = by
+                }
+            }
+            px = nx; py = ny; pcols = cols; prows = rows
+        }
+        return arrayOf(px, py)
+    }
+}
+
 /**
  * Multi-frame noise reduction. Sensor noise is random from frame to frame while the scene is not,
  * so averaging N aligned frames lowers noise by √N without inventing or smearing detail.
@@ -76,11 +222,11 @@ class FrameMerger(private val ref: YuvFrame) {
     private val cw = ref.cw
     private val ch = ref.ch
 
-    private val accY = ShortArray(w * h)
-    private val accU = ShortArray(cw * ch)
-    private val accV = ShortArray(cw * ch)
+    private var accY = IntArray(w * h)
+    private var accU = IntArray(cw * ch)
+    private var accV = IntArray(cw * ch)
     private val weight = ShortArray(cw * ch)
-    private val refPyr = pyramid(ref)
+    private var refPyr = Align.pyramid(w, h, gray(ref.y))
 
     /** Per-brightness noise of a single frame (standard deviation, in 8-bit steps). */
     private var sigmaY = spatialNoise(ref.y, w, h)
@@ -94,10 +240,10 @@ class FrameMerger(private val ref: YuvFrame) {
 
     init {
         Rows.run(ch) { a, b ->
-            for (p in 2 * a * w until 2 * b * w) accY[p] = ((ref.y[p].toInt() and 255) * ONE).toShort()
+            for (p in 2 * a * w until 2 * b * w) accY[p] = ref.y[p] * ONE
             for (p in a * cw until b * cw) {
-                accU[p] = ((ref.u[p].toInt() and 255) * ONE).toShort()
-                accV[p] = ((ref.v[p].toInt() and 255) * ONE).toShort()
+                accU[p] = ref.u[p] * ONE
+                accV[p] = ref.v[p] * ONE
                 weight[p] = ONE.toShort()
             }
         }
@@ -133,7 +279,7 @@ class FrameMerger(private val ref: YuvFrame) {
                             if (dY[c] == OUTSIDE) { ok = false; continue }
                             signed += dY[c]
                             a += dA[c]
-                            m += ref.y[2 * j * w + 2 * i].toInt() and 255
+                            m += level(ref.y[2 * j * w + 2 * i])
                         }
                     patches += abs(signed)
                 }
@@ -193,133 +339,12 @@ class FrameMerger(private val ref: YuvFrame) {
     /** Average number of frames that ended up in each pixel. */
     fun averageFrames(): Float = weight.sumOf { it.toInt().toLong() }.toFloat() / weight.size / ONE
 
-    // ------------------------------------------------------------------ alignment
-
-    private class Plane(val w: Int, val h: Int, val d: ByteArray)
-
-    private fun pyramid(f: YuvFrame): List<Plane> {
-        val out = mutableListOf(Plane(f.w, f.h, f.y))
-        repeat(4) {
-            val s = out.last()
-            val nw = s.w / 2
-            val nh = s.h / 2
-            if (nw < 48 || nh < 48) return out
-            val d = ByteArray(nw * nh)
-            Rows.run(nh) { a, b ->
-                for (j in a until b) {
-                    var p = 2 * j * s.w
-                    for (i in 0 until nw) {
-                        d[j * nw + i] = (((s.d[p].toInt() and 255) + (s.d[p + 1].toInt() and 255) +
-                            (s.d[p + s.w].toInt() and 255) + (s.d[p + s.w + 1].toInt() and 255) + 2) shr 2).toByte()
-                        p += 2
-                    }
-                }
-            }
-            out += Plane(nw, nh, d)
-        }
-        return out
-    }
-
-    /** Sum of absolute differences between a reference window and the shifted other frame. */
-    private fun sad(r: Plane, a: Plane, x0: Int, y0: Int, x1: Int, y1: Int, dx: Int, dy: Int, step: Int, limit: Int): Int {
-        // keep the shifted window inside the other frame
-        val xs = max(x0, -dx)
-        val xe = min(x1, a.w - dx)
-        val ys = max(y0, -dy)
-        val ye = min(y1, a.h - dy)
-        val full = (x1 - x0) * ((y1 - y0 + step - 1) / step)
-        val area = max(0, xe - xs) * ((max(0, ye - ys) + step - 1) / step)
-        if (area < full / 2) return Int.MAX_VALUE
-        var s = 0
-        var j = ys
-        while (j < ye) {
-            var p = j * r.w + xs
-            var q = (j + dy) * a.w + xs + dx
-            for (i in xs until xe) {
-                s += abs((r.d[p++].toInt() and 255) - (a.d[q++].toInt() and 255))
-            }
-            if (area == full && s >= limit) return s
-            j += step
-        }
-        return if (area == full) s else (s.toLong() * full / area).toInt()
-    }
-
-    /** Motion of each [TILE]-pixel tile, in full-size pixels: x in the low half, y in the high half. */
-    private fun align(alt: YuvFrame): Array<IntArray> {
-        val ap = pyramid(alt)
-        val top = refPyr.size - 1
-
-        // whole-image shift at the coarsest level
-        val r = refPyr[top]
-        val a = ap[top]
-        val reach = min(8, min(r.w, r.h) / 6)
-        val best = Rows.map(2 * reach + 1) { from, to ->
-            var bs = Int.MAX_VALUE
-            var bx = 0
-            var by = 0
-            for (dy in from - reach until to - reach) for (dx in -reach..reach) {
-                val s = sad(r, a, reach, reach, r.w - reach, r.h - reach, dx, dy, 1, Int.MAX_VALUE)
-                if (s < bs) { bs = s; bx = dx; by = dy }
-            }
-            Triple(bs, bx, by)
-        }.minByOrNull { it.first } ?: Triple(0, 0, 0)
-
-        var px = IntArray(1) { best.second }
-        var py = IntArray(1) { best.third }
-        var pcols = 1
-        var prows = 1
-        for (level in top downTo 0) {
-            val rp = refPyr[level]
-            val al = ap[level]
-            val tile = if (level == 0) TILE else 16
-            val pad = tile / 2
-            val cols = (rp.w + tile - 1) / tile
-            val rows = (rp.h + tile - 1) / tile
-            val nx = IntArray(cols * rows)
-            val ny = IntArray(cols * rows)
-            val first = level == top
-            val radius = if (level == 0) 1 else 2
-            val step = if (level == 0) 4 else 2
-            val ppx = px
-            val ppy = py
-            val pc = pcols
-            val pr = prows
-            Rows.run(rows) { from, to ->
-                for (tj in from until to) for (ti in 0 until cols) {
-                    val x0 = max(0, ti * tile - pad)
-                    val y0 = max(0, tj * tile - pad)
-                    val x1 = min(rp.w, (ti + 1) * tile + pad)
-                    val y1 = min(rp.h, (tj + 1) * tile + pad)
-                    val mul = if (first) 1 else 2
-                    val ci = if (first) 0 else (ti * pc / cols).coerceAtMost(pc - 1)
-                    val cj = if (first) 0 else (tj * pr / rows).coerceAtMost(pr - 1)
-                    val sx = ppx[cj * pc + ci] * mul
-                    val sy = ppy[cj * pc + ci] * mul
-                    var bx = sx
-                    var by = sy
-                    val centre = sad(rp, al, x0, y0, x1, y1, sx, sy, step, Int.MAX_VALUE)
-                    // A different shift must be clearly better. Otherwise flat areas would lock on to the noise itself.
-                    var bs = if (centre == Int.MAX_VALUE) centre else (centre * 0.96f).toInt()
-                    for (dy in -radius..radius) for (dx in -radius..radius) {
-                        if (dx == 0 && dy == 0) continue
-                        val s = sad(rp, al, x0, y0, x1, y1, sx + dx, sy + dy, step, bs)
-                        if (s < bs) { bs = s; bx = sx + dx; by = sy + dy }
-                    }
-                    nx[tj * cols + ti] = bx
-                    ny[tj * cols + ti] = by
-                }
-            }
-            px = nx; py = ny; pcols = cols; prows = rows
-        }
-        return arrayOf(px, py)
-    }
-
     // ------------------------------------------------------------------ merging
 
     /** Aligns [alt] to the reference and averages in every part that matches. */
     fun add(alt: YuvFrame) {
         require(alt.w == w && alt.h == h) { "Frame sizes differ" }
-        val (mx, my) = align(alt)
+        val (mx, my) = Align.motion(refPyr, Align.pyramid(w, h, gray(alt.y)))
         val cols = (w + TILE - 1) / TILE
         val half = TILE / 2
 
@@ -339,15 +364,15 @@ class FrameMerger(private val ref: YuvFrame) {
                 if (x < 0 || y < 0 || x + 1 >= w || y + 1 >= h) { dY[c] = OUTSIDE; continue }
                 val p = 2 * j * w + 2 * i
                 val q = y * w + x
-                val d0 = (ref.y[p].toInt() and 255) - (alt.y[q].toInt() and 255)
-                val d1 = (ref.y[p + 1].toInt() and 255) - (alt.y[q + 1].toInt() and 255)
-                val d2 = (ref.y[p + w].toInt() and 255) - (alt.y[q + w].toInt() and 255)
-                val d3 = (ref.y[p + w + 1].toInt() and 255) - (alt.y[q + w + 1].toInt() and 255)
-                dY[c] = (d0 + d1 + d2 + d3).toShort()
-                dA[c] = (abs(d0) + abs(d1) + abs(d2) + abs(d3)).toShort()
+                val d0 = ref.y[p] - alt.y[q]
+                val d1 = ref.y[p + 1] - alt.y[q + 1]
+                val d2 = ref.y[p + w] - alt.y[q + w]
+                val d3 = ref.y[p + w + 1] - alt.y[q + w + 1]
+                dY[c] = ((d0 + d1 + d2 + d3 + FP / 2) shr 4).toShort()
+                dA[c] = ((abs(d0) + abs(d1) + abs(d2) + abs(d3) + FP / 2) shr 4).toShort()
                 val cq = chroma(x, y)
-                dU[c] = (((ref.u[c].toInt() and 255) - (alt.u[cq].toInt() and 255)) / 2).toByte()
-                dV[c] = (((ref.v[c].toInt() and 255) - (alt.v[cq].toInt() and 255)) / 2).toByte()
+                dU[c] = ((ref.u[c] - alt.u[cq]) / (2 * FP)).toByte()
+                dV[c] = ((ref.v[c] - alt.v[cq]) / (2 * FP)).toByte()
             }
         }
         // The calmest blocks at each brightness differ only by noise. Textured or moving ones differ more,
@@ -365,7 +390,7 @@ class FrameMerger(private val ref: YuvFrame) {
                     val c = j * cw + i
                     if (dY[c] == OUTSIDE) ok = false
                     a += dA[c]
-                    m += ref.y[2 * j * w + 2 * i].toInt() and 255
+                    m += level(ref.y[2 * j * w + 2 * i])
                 }
                 val b = m / (BLOCK * BLOCK) shr BIN_SHIFT
                 val q = if (ok) min(2047, a / 32) else 2047
@@ -439,7 +464,7 @@ class FrameMerger(private val ref: YuvFrame) {
                 val c = j * cw + i
                 if (sS[c] == OUTSIDE) continue
                 val p = 2 * j * w + 2 * i
-                val b = (ref.y[p].toInt() and 255) shr BIN_SHIFT
+                val b = level(ref.y[p]) shr BIN_SHIFT
                 val q0 = 1f / localAt(i, j)
                 val e1 = (sS[c] * iS[b] * q0 - 3f) / 3f
                 val e2 = (sA[c] * iA[b] * q0 - 1.45f) / 0.75f
@@ -450,13 +475,13 @@ class FrameMerger(private val ref: YuvFrame) {
                 val x = 2 * i + mx[t]
                 val y = 2 * j + my[t]
                 val q = y * w + x
-                accY[p] = (accY[p] + k * (alt.y[q].toInt() and 255)).toShort()
-                accY[p + 1] = (accY[p + 1] + k * (alt.y[q + 1].toInt() and 255)).toShort()
-                accY[p + w] = (accY[p + w] + k * (alt.y[q + w].toInt() and 255)).toShort()
-                accY[p + w + 1] = (accY[p + w + 1] + k * (alt.y[q + w + 1].toInt() and 255)).toShort()
+                accY[p] += k * alt.y[q]
+                accY[p + 1] += k * alt.y[q + 1]
+                accY[p + w] += k * alt.y[q + w]
+                accY[p + w + 1] += k * alt.y[q + w + 1]
                 val cq = chroma(x, y)
-                accU[c] = (accU[c] + k * (alt.u[cq].toInt() and 255)).toShort()
-                accV[c] = (accV[c] + k * (alt.v[cq].toInt() and 255)).toShort()
+                accU[c] += k * alt.u[cq]
+                accV[c] += k * alt.v[cq]
                 weight[c] = (weight[c] + k).toShort()
             }
         }
@@ -466,175 +491,40 @@ class FrameMerger(private val ref: YuvFrame) {
     private fun chroma(x: Int, y: Int) = min((y + 1) shr 1, ch - 1).let { if (y and 1 == 0) y shr 1 else it } * cw +
         (if (x and 1 == 0) x shr 1 else min((x + 1) shr 1, cw - 1))
 
-    // ------------------------------------------------------------------ finishing
+    // ------------------------------------------------------------------ result
 
-    /**
-     * Turns the sums into the final photo, written into the reference frame (which is returned).
-     * [luma] is how much of the remaining brightness noise to remove (0..1); [sharpen] 0 = none.
-     * The merger can't be used afterwards.
-     */
-    fun finish(luma: Float = 0.65f, sharpen: Float = 0f): YuvFrame {
-        // Normalise to 8.4 fixed point
+    /** Turns the sums into one picture. It reuses the reference frame's memory; the merger is done afterwards. */
+    fun result(): Merged {
+        val rootN = FloatArray(cw * ch)
+        val aY = accY
+        val aU = accU
+        val aV = accV
         Rows.run(ch) { from, to ->
             for (j in from until to) for (i in 0 until cw) {
                 val c = j * cw + i
                 val k = weight[c].toInt()
                 val p = 2 * j * w + 2 * i
-                accY[p] = ((accY[p] * FP + k / 2) / k).toShort()
-                accY[p + 1] = ((accY[p + 1] * FP + k / 2) / k).toShort()
-                accY[p + w] = ((accY[p + w] * FP + k / 2) / k).toShort()
-                accY[p + w + 1] = ((accY[p + w + 1] * FP + k / 2) / k).toShort()
-                accU[c] = ((accU[c] * FP + k / 2) / k).toShort()
-                accV[c] = ((accV[c] * FP + k / 2) / k).toShort()
+                ref.y[p] = Math.floorDiv(aY[p] + k / 2, k).toShort()
+                ref.y[p + 1] = Math.floorDiv(aY[p + 1] + k / 2, k).toShort()
+                ref.y[p + w] = Math.floorDiv(aY[p + w] + k / 2, k).toShort()
+                ref.y[p + w + 1] = Math.floorDiv(aY[p + w + 1] + k / 2, k).toShort()
+                ref.u[c] = Math.floorDiv(aU[c] + k / 2, k).toShort()
+                ref.v[c] = Math.floorDiv(aV[c] + k / 2, k).toShort()
+                // how much lower the noise here is than one typical frame's
+                rootN[c] = sqrt(k / ONE.toFloat()) / localAt(i, j)
             }
         }
-        // how much lower the noise of each cell is than one typical frame's
-        val rootN = FloatArray(cw * ch)
-        Rows.run(ch) { from, to ->
-            for (j in from until to) for (i in 0 until cw) {
-                val c = j * cw + i
-                rootN[c] = sqrt(weight[c] / ONE.toFloat()) / localAt(i, j)
-            }
-        }
-
-        cleanChroma(rootN)
-        val lumaOut = cleanLuma(rootN, luma)
-        write(lumaOut, rootN, sharpen)
-        return ref
-    }
-
-    private fun cleanChroma(rootN: FloatArray) {
-        var su = accU
-        var sv = accV
-        var tu = ShortArray(cw * ch)
-        var tv = ShortArray(cw * ch)
-        for ((pass, d) in intArrayOf(1, 2, 4, 8).withIndex()) {
-            val a = su
-            val b = sv
-            val oa = tu
-            val ob = tv
-            val shrink = PASS[pass]
-            Rows.run(ch) { from, to ->
-                for (j in from until to) for (i in 0 until cw) {
-                    val c = j * cw + i
-                    val y0 = accY[2 * j * w + 2 * i].toInt()
-                    val bin = min(255, y0 / FP) shr BIN_SHIFT
-                    val n = rootN[c]
-                    val sc = sigmaC[bin] / n * shrink
-                    if (sc < 0.12f) { oa[c] = a[c]; ob[c] = b[c]; continue }
-                    val ic = 256f / (3.2f * sc * FP)
-                    val iy = 256f / ((4.5f * sigmaY[bin] / n + 3f) * FP)
-                    val u0 = a[c].toInt()
-                    val v0 = b[c].toInt()
-                    var wt = 4 * 256
-                    var uu = u0 * wt
-                    var vv = v0 * wt
-                    for (k in 0 until 8) {
-                        val x = i + DX[k] * d
-                        val y = j + DY[k] * d
-                        if (x < 0 || y < 0 || x >= cw || y >= ch) continue
-                        val q = y * cw + x
-                        val e = ((abs(a[q] - u0) + abs(b[q] - v0)) * ic * 0.6f + abs(accY[2 * y * w + 2 * x] - y0) * iy).toInt()
-                        if (e >= 1024) continue
-                        val g = GK[k] * GAUSS[e]
-                        wt += g; uu += a[q] * g; vv += b[q] * g
-                    }
-                    oa[c] = ((uu + wt / 2) / wt).toShort()
-                    ob[c] = ((vv + wt / 2) / wt).toShort()
-                }
-            }
-            tu = a; tv = b; su = oa; sv = ob
-        }
-        Rows.run(ch) { from, to ->
-            for (c in from * cw until to * cw) {
-                ref.u[c] = ((su[c] + FP / 2) / FP).coerceIn(0, 255).toByte()
-                ref.v[c] = ((sv[c] + FP / 2) / FP).coerceIn(0, 255).toByte()
-            }
-        }
-    }
-
-    private fun cleanLuma(rootN: FloatArray, strength: Float): ShortArray {
-        if (strength <= 0f) return accY
-        var src = accY
-        var dst = ShortArray(w * h)
-        val mix = (strength.coerceIn(0f, 1f) * 256).roundToInt()
-        for ((pass, d) in intArrayOf(1, 2, 4).withIndex()) {
-            val a = src
-            val o = dst
-            val shrink = PASS[pass]
-            Rows.run(h) { from, to ->
-                val off = IntArray(8) { DY[it] * d * w + DX[it] * d }
-                for (j in from until to) {
-                    val inner = j >= d && j < h - d
-                    for (i in 0 until w) {
-                        val p = j * w + i
-                        val y0 = a[p].toInt()
-                        val s = sigmaY[min(255, y0 / FP) shr BIN_SHIFT] / rootN[(j shr 1) * cw + (i shr 1)] * shrink
-                        if (!inner || i < d || i >= w - d || s < 0.3f) { o[p] = a[p]; continue }
-                        val inv = (256f * 256f / (2.4f * s * FP)).toInt()
-                        var wt = 4 * 256
-                        var sum = y0 * wt
-                        for (k in 0 until 8) {
-                            val q = a[p + off[k]].toInt()
-                            val e = (abs(q - y0) * inv) shr 8
-                            if (e >= 1024) continue
-                            val g = GK[k] * GAUSS[e]
-                            wt += g; sum += q * g
-                        }
-                        val f = (sum + wt / 2) / wt
-                        o[p] = (y0 + (((f - y0) * mix) shr 8)).toShort()
-                    }
-                }
-            }
-            src = o; dst = a
-        }
-        return src
-    }
-
-    private fun write(s: ShortArray, rootN: FloatArray, sharpen: Float) {
-        val amount = (sharpen * 256).roundToInt()
-        Rows.run(h) { from, to ->
-            for (j in from until to) {
-                val inner = amount > 0 && j > 0 && j < h - 1
-                for (i in 0 until w) {
-                    val p = j * w + i
-                    var v = s[p].toInt()
-                    if (inner && i > 0 && i < w - 1) {
-                        val blur = (4 * v + 2 * (s[p - 1] + s[p + 1] + s[p - w] + s[p + w]) +
-                            s[p - w - 1] + s[p - w + 1] + s[p + w - 1] + s[p + w + 1]) shr 4
-                        var e = v - blur
-                        // leave differences alone that are only noise
-                        val floor = (sigmaY[min(255, v / FP) shr BIN_SHIFT] / rootN[(j shr 1) * cw + (i shr 1)] * FP * 0.5f).toInt()
-                        e = if (e > floor) e - floor else if (e < -floor) e + floor else 0
-                        v += ((e * amount) shr 8).coerceIn(-14 * FP, 14 * FP)
-                    }
-                    ref.y[p] = ((v + FP / 2) / FP).coerceIn(0, 255).toByte()
-                }
-            }
-        }
+        accY = IntArray(0); accU = accY; accV = accY; refPyr = emptyList()
+        return Merged(w, h, ref.y, ref.u, ref.v, rootN, sigmaY, sigmaC, ref.curve)
     }
 
     companion object {
-        private const val TILE = 32
+        private const val TILE = Align.TILE
         private const val ONE = 8
 
         /** Side of a noise-measuring block, in 2×2 cells. */
         private const val BLOCK = 8
-        private const val FP = 16
-        private const val BIN_SHIFT = 4
-        private const val BINS = 256 shr BIN_SHIFT
         private const val OUTSIDE: Short = Short.MIN_VALUE
-
-        /** The sums are 16-bit: 255 × [ONE] × frames has to stay below 32768. */
-        const val MAX_FRAMES = 15
-
-        private val DX = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
-        private val DY = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
-        private val GK = intArrayOf(1, 2, 1, 2, 2, 1, 2, 1)
-        private val GAUSS = IntArray(1024) { (256 * exp(-0.5 * (it / 256.0 * 2) * (it / 256.0 * 2))).roundToInt() }
-
-        /** How much noise is left going into each successive, wider filter pass. */
-        private val PASS = floatArrayOf(1f, 0.6f, 0.4f, 0.3f)
 
         /** Value below which the fraction [q] of all counts lies (interpolated); NaN if there are too few. */
         private fun quantile(parts: List<IntArray>, q: Float, need: Int = 200): Float {
@@ -665,7 +555,7 @@ class FrameMerger(private val ref: YuvFrame) {
         }
 
         /** Noise estimate from a single plane, using its calmest blocks. */
-        private fun spatialNoise(d: ByteArray, w: Int, h: Int, luma: ByteArray = d, lw: Int = w): FloatArray {
+        private fun spatialNoise(d: ShortArray, w: Int, h: Int, luma: ShortArray = d, lw: Int = w): FloatArray {
             val m = lw / w
             val size = 16
             val hist = Rows.map(h / size) { from, to ->
@@ -675,10 +565,10 @@ class FrameMerger(private val ref: YuvFrame) {
                     var l = 0
                     for (j in bj * size until (bj + 1) * size) for (i in bi * size + 2 until (bi + 1) * size + 2) {
                         val p = j * w + i
-                        e += abs(2 * (d[p].toInt() and 255) - (d[p - 2].toInt() and 255) - (d[p + 2].toInt() and 255))
-                        l += luma[m * j * lw + m * i].toInt() and 255
+                        e += abs(2 * d[p] - d[p - 2] - d[p + 2])
+                        l += level(luma[m * j * lw + m * i])
                     }
-                    hh[l / (size * size) shr BIN_SHIFT][min(2047, e / 32)]++
+                    hh[l / (size * size) shr BIN_SHIFT][min(2047, e / (32 * FP))]++
                 }
                 hh
             }
