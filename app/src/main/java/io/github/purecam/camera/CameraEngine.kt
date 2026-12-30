@@ -1435,94 +1435,21 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
             val merged = scope.async(Dispatchers.Default) {
                 try {
-                    var merger: FrameMerger? = null
-                    val waiting = ArrayList<YuvFrame>()
-                    val darkFrames = ArrayList<YuvFrame>()
-                    var darkRatio = dark?.second ?: 1f
-                    var format: RawFormat? = null
-                    var firstLight = 0.0
-                    val toCompare = min(3, count)
+                    val job = Burst(l, name, rotation, if (useRaw) rr else null, useRaw, yr != null, count, dark?.second)
                     var got = 0
-                    var kept = 0
-                    var source = if (useRaw) "RAW" else if (yr != null) "YUV" else "JPEG"
-                    while (got < total) {
+                    while (got < total && !job.refused) {
                         val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
-                        var refused = false
-                        var light = 0.0
-                        val frame = try {
-                            val res = results.of(img)
-                            light = res?.let { r -> (r.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toDouble() * (r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) } ?: 0.0
-                            if (!useRaw) {
-                                if (yr != null) BurstPhoto.fromImage(img)
-                                else {
-                                    val buf = img.planes[0].buffer
-                                    BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
-                                }
-                            } else if (got == 0) {
-                                if (rr != null && res != null) saveRaw(name, l, res, img, rotation)
-                                val checked = firstRaw(l, img, res, withTimeoutOrNull(3_000) { sideD.await() })
-                                format = checked.second
-                                refused = format == null
-                                checked.first
-                            } else {
-                                RawDeveloper.develop(RawSource.rows(img), format!!)
-                            }
-                        } finally {
-                            img.close()
-                        }
-                        if (refused) {
-                            // Colours didn't match: save the phone's own version now and don't try RAW on this lens again
-                            source = "YUV, RAW refused"
-                            next.set(total)
-                            waiting += frame
-                            kept++; got++
-                            break
-                        }
-                        more()
-                        if (got == 0) firstLight = light
-                        val kind = when {
-                            firstLight > 0 && light > 0 -> ShotPlan.kind(firstLight, light)
-                            got < count -> ShotPlan.Kind.NORMAL
-                            else -> ShotPlan.Kind.DARK
-                        }
+                        val frame = job.read(img, results, sideD)
+                        if (job.refused) next.set(total) else more()
                         got++
                         if (got == total) framesTaken.complete(Unit) // the camera is free again
-                        when (kind) {
-                            ShotPlan.Kind.UNUSABLE -> continue
-                            ShotPlan.Kind.DARK -> {
-                                if (dark != null && darkFrames.size < 2) {
-                                    darkFrames += frame
-                                    if (light > 0) darkRatio = (firstLight / light).toFloat()
-                                }
-                                continue
-                            }
-                            ShotPlan.Kind.NORMAL -> kept++
-                        }
-                        val m = merger
-                        if (m != null) { m.add(frame); continue }
-                        waiting += frame
-                        if (waiting.size == toCompare) {
-                            merger = startMerge(waiting)
-                            waiting.clear()
-                        }
+                        job.sort(frame)
                     }
                     framesTaken.complete(Unit)
                     main.post { ui.processing = true }
-                    val m = merger ?: if (waiting.isNotEmpty()) startMerge(waiting) else error("The camera didn't deliver a picture")
-                    waiting.clear()
-                    merger = null
-                    val grain = m.noise()
-                    val used = m.averageFrames()
-                    val uneven = m.unevenness()
-                    val base = m.result()
+                    val base = job.result()
                     val burnt = Hdr.burnt(base)
-                    val hdr = if (darkFrames.isNotEmpty() && burnt > Hdr.WORTH_IT) {
-                        val d = FrameMerger(darkFrames[0])
-                        for (k in 1 until darkFrames.size) d.add(darkFrames[k])
-                        darkFrames.clear()
-                        Hdr.combine(base, d.result(), darkRatio)
-                    } else null
-                    darkFrames.clear()
+                    val hdr = job.highlights(base, burnt)
                     // Unsharpened sensor data is always a little soft: Natural gets a light touch, the other looks more
                     val (bmp, gpu) = BurstPhoto.finish(Finish(base, hdr, luma = 1f, sharpen = if (look.natural) 0.3f else 0.6f))
                     val result = withTimeoutOrNull(2_000) { firstResult.await() }
@@ -1538,7 +1465,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     }
                     val info = String.format(
                         Locale.US, "%s%s, %d of %d frames (%s), %.1f used per pixel, ISO %d, %.1f ms, frame noise %.1f, local noise up to %.1fx, %s, finished on %s, %.1f s",
-                        look.title, if (night) " at night" else "", kept, count, source, used, exposure.iso, exposure.ns / 1e6, grain, uneven, highlights,
+                        look.title, if (night) " at night" else "", job.kept, count, job.source, job.used, exposure.iso, exposure.ns / 1e6, job.grain, job.uneven, highlights,
                         if (gpu) "GPU" else "CPU (${GpuFinisher.problem})", (SystemClock.elapsedRealtime() - t0) / 1000f,
                     )
                     Log.i("PureCam", "Photo: $info")
@@ -1584,6 +1511,120 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             if (!sideD.isCompleted) sideD.cancel()
             else runCatching { sideD.getCompleted().close() }
             if (precapture) startPreviewLocked()
+        }
+    }
+
+    /**
+     * Turns the camera images of one photo into a merged picture, frame by frame.
+     *
+     * @param dng where the untouched first RAW frame is to be saved as well, null = nowhere
+     * @param darkRatio how many times darker the highlight frames were asked to be, null = there are none
+     */
+    private inner class Burst(
+        private val l: Lens, private val name: String, private val rotation: Int, private val dng: ImageReader?,
+        private val raw: Boolean, private val yuv: Boolean, private val count: Int, private var darkRatio: Float?,
+    ) {
+        var source = if (raw) "RAW" else if (yuv) "YUV" else "JPEG"
+            private set
+        /** RAW turned out to be unusable; the phone's version of the first frame is all there is. */
+        var refused = false
+            private set
+        var kept = 0
+            private set
+        var grain = 0f
+            private set
+        var used = 0f
+            private set
+        var uneven = 1f
+            private set
+
+        private var seen = 0
+        private var firstLight = 0.0
+        private var light = 0.0
+        private var format: RawFormat? = null
+        private var merger: FrameMerger? = null
+        private val waiting = ArrayList<YuvFrame>()
+        private val dark = ArrayList<YuvFrame>()
+
+        /** Copies the picture out of the camera's buffer and gives the buffer back. */
+        suspend fun read(img: Image, results: Results, side: CompletableDeferred<Image>): YuvFrame = try {
+            val res = results.of(img)
+            light = if (res == null) 0.0 else (res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toDouble() * (res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
+            when {
+                !raw -> plain(img)
+                format == null -> first(img, res, side)
+                else -> RawDeveloper.develop(RawSource.rows(img), format!!)
+            }
+        } finally {
+            img.close()
+        }
+
+        private fun plain(img: Image): YuvFrame {
+            if (yuv) return BurstPhoto.fromImage(img)
+            val buf = img.planes[0].buffer
+            return BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
+        }
+
+        private suspend fun first(img: Image, res: TotalCaptureResult?, side: CompletableDeferred<Image>): YuvFrame {
+            if (dng != null && res != null) saveRaw(name, l, res, img, rotation)
+            val checked = firstRaw(l, img, res, withTimeoutOrNull(3_000) { side.await() })
+            format = checked.second
+            if (format == null) {
+                refused = true
+                source = "YUV, RAW refused"
+            }
+            return checked.first
+        }
+
+        /** Merges a normal frame, keeps a dark one for later, drops one that was exposed neither way. */
+        fun sort(frame: YuvFrame) {
+            if (seen == 0) firstLight = light
+            val kind = when {
+                firstLight > 0 && light > 0 -> ShotPlan.kind(firstLight, light)
+                seen < count -> ShotPlan.Kind.NORMAL
+                else -> ShotPlan.Kind.DARK
+            }
+            seen++
+            if (kind == ShotPlan.Kind.NORMAL) {
+                kept++
+                add(frame)
+            } else if (kind == ShotPlan.Kind.DARK && darkRatio != null && dark.size < 2) {
+                dark += frame
+                if (light > 0) darkRatio = (firstLight / light).toFloat()
+            }
+        }
+
+        private fun add(frame: YuvFrame) {
+            val m = merger
+            if (m != null) { m.add(frame); return }
+            waiting += frame
+            if (waiting.size == min(3, count)) start()
+        }
+
+        private fun start(): FrameMerger {
+            val m = startMerge(waiting)
+            waiting.clear()
+            merger = m
+            return m
+        }
+
+        fun result(): Merged {
+            val m = merger ?: if (waiting.isNotEmpty()) start() else error("The camera didn't deliver a picture")
+            grain = m.noise()
+            used = m.averageFrames()
+            uneven = m.unevenness()
+            merger = null
+            return m.result()
+        }
+
+        /** What the dark frames add, or null if [base] has no burnt highlights or there are no dark frames. */
+        fun highlights(base: Merged, burnt: Float): Hdr? {
+            val ratio = darkRatio
+            if (ratio == null || dark.isEmpty() || burnt <= Hdr.WORTH_IT) { dark.clear(); return null }
+            val d = FrameMerger(dark[0])
+            for (k in 1 until dark.size) d.add(dark[k])
+            dark.clear()
+            return Hdr.combine(base, d.result(), ratio)
         }
     }
 
