@@ -193,7 +193,9 @@ object RawDeveloper {
             if (ratios.size < n) return null
             gain[c] = ratios[ratios.size / 2]
             // the same picture gives nearly the same ratio everywhere
-            val off = ratios.count { it < gain[c] * 0.6f || it > gain[c] * 1.67f }
+            // (green carries the picture; red and blue may differ more, because every phone mixes them its own way)
+            val slack = if (c == 1) 1.67f else 2.2f
+            val off = ratios.count { it < gain[c] / slack || it > gain[c] * slack }
             if (off > ratios.size * 0.3f) return null
         }
         return gain

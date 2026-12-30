@@ -1,6 +1,7 @@
 package io.github.purecam.camera
 
 import android.hardware.camera2.CameraCharacteristics
+import android.annotation.SuppressLint
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.MediaCodecInfo
@@ -26,6 +27,7 @@ object HdrVideo {
         Build.VERSION.SDK_INT >= 33 && profiles(ch)?.supportedProfiles?.contains(HLG) == true && encoder(size)
 
     /** Whether a normal viewfinder and a 10-bit recording can come from the same frame. */
+    @SuppressLint("WrongConstant") // HLG is DynamicRangeProfiles.HLG10
     fun mixes(ch: CameraCharacteristics): Boolean {
         if (Build.VERSION.SDK_INT < 33) return false
         val with = profiles(ch)?.getProfileCaptureRequestConstraints(HLG) ?: return false

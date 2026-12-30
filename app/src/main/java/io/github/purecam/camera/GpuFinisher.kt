@@ -227,6 +227,7 @@ object GpuFinisher {
                 y0 += n
             }
             ok("upload")
+            Log.d(TAG, "uploaded ${w}x$h")
             return t
         }
 
@@ -268,6 +269,7 @@ object GpuFinisher {
                 GLES30.glUniform1i(at(p, t.first), i)
             }
             values(p)
+            Log.d(TAG, "draw ${w}x$h")
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             // one pass at a time: phones stop a graphics job that takes too long
