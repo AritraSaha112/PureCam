@@ -216,8 +216,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private var lastIso = 100
     private var lastExposure = 16_666_666L
     private var lastBoost = 100
-    /** Lenses whose RAW colours could not be matched to the phone's. */
-    private val rawRefused = ConcurrentHashMap.newKeySet<String>()
+    /** What each lens' RAW colours have to be multiplied by to match the phone's, once a check has succeeded. */
+    private val rawGain = ConcurrentHashMap<String, FloatArray>()
+    /** How often the check failed, for lenses where it hasn't succeeded yet. */
+    private val rawMisses = ConcurrentHashMap<String, Int>()
     private var lastAeState = CameraMetadata.CONTROL_AE_STATE_INACTIVE
     private var afRegion: MeteringRectangle? = null
     private var afResetJob: Job? = null
@@ -273,7 +275,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         ui.raw = prefs.raw
         ui.clean = prefs.clean
         ui.hdr = prefs.hdr
-        rawRefused += prefs.rawRefused
+        rawGain.putAll(prefs.rawGain)
         ui.grid = prefs.grid
         ui.sound = prefs.sound
         ui.volumeShutter = prefs.volumeShutter
@@ -567,7 +569,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     }
 
     /** Full text report of every camera the phone exposes, for troubleshooting lens detection. */
-    fun diagnostics(): String = CameraReport.build(app, ui)
+    fun diagnostics(): String = CameraReport.build(app, ui, rawStatus())
 
     private fun isLogical(l: Lens): Boolean =
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in
@@ -1331,7 +1333,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private fun rawMergePossible(l: Lens, caps: LensCaps, look: Look): Boolean {
         val rr = rawReader ?: return false
         val yr = yuvReader ?: return false
-        return look.natural && caps.raw && l.key !in rawRefused && abs(requestValue(l) - 1f) < 0.02f && softNow <= 1.01f &&
+        return look.natural && caps.raw && (rawMisses[l.key] ?: 0) < RAW_TRIES && abs(requestValue(l) - 1f) < 0.02f && softNow <= 1.01f &&
             !(ui.uwCorrection && l.ratio < 1f) && abs(ratio(Size(rr.width, rr.height)) - ratio(Size(yr.width, yr.height))) < 0.03f
     }
 
@@ -1353,7 +1355,12 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val manual = manualExposureActive(caps)
         val metered = Exposure(lastIso, lastExposure)
         val merging = !flash && BurstPhoto.enoughMemory(processed.width, processed.height)
-        val useRaw = merging && yr != null && rawMergePossible(l, caps, look)
+        val rawPossible = merging && yr != null && rawMergePossible(l, caps, look)
+        // RAW is only merged on a lens whose RAW colours are known to be right. Until then the photo is made
+        // from the phone's processed frames, and one RAW frame is taken alongside to find out.
+        val gain = rawGain[l.key]
+        val useRaw = rawPossible && gain != null
+        val testRaw = rawPossible && gain == null
         val reader = if (useRaw) rawReader!! else processed
 
         // How the frames are exposed; null = the phone's automatic exposure, held still
@@ -1377,8 +1384,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val time = Date()
         val precapture = flash && !manual
         val images = Channel<Image>(Channel.UNLIMITED)
-        // A second picture of the first frame: the phone's own version to check RAW against, or the RAW file to save
-        val side = if (useRaw) yr else rr
+        // RAW version of the first frame, to be saved or checked, when the photo itself is made from processed frames
+        val side = if (useRaw) null else if (testRaw) rawReader else rr
         val sideD = CompletableDeferred<Image>()
         val results = Results()
         val firstResult = CompletableDeferred<TotalCaptureResult>()
@@ -1401,7 +1408,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 applyCommon(b, still = true)
                 b.set(CaptureRequest.JPEG_ORIENTATION, 0) // rotated later, together with the look
                 if (total > 1) untouched(b, l, look, lockExposure = !manual)
-                if (useRaw) {
+                if (useRaw || testRaw) {
                     val modes = l.chars.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES)
                     pick(modes, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)?.let { b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, it) }
                 }
@@ -1441,14 +1448,14 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val t0 = SystemClock.elapsedRealtime()
             val framesTaken = CompletableDeferred<Unit>()
             val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
+            val job = Burst(l, name, rotation, if (useRaw) rr else null, gain, yr != null, count, dark?.second, testRaw)
             val merged = scope.async(Dispatchers.Default) {
                 try {
-                    val job = Burst(l, name, rotation, if (useRaw) rr else null, useRaw, yr != null, count, dark?.second)
                     var got = 0
-                    while (got < total && !job.refused) {
+                    while (got < total) {
                         val img = withTimeoutOrNull(waitMs) { images.receive() } ?: break
-                        val frame = job.read(img, results, sideD)
-                        if (job.refused) next.set(total) else more()
+                        val frame = job.read(img, results)
+                        more()
                         got++
                         if (got == total) framesTaken.complete(Unit) // the camera is free again
                         job.sort(frame)
@@ -1486,10 +1493,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             framesTaken.await()
 
             // The RAW image belongs to the camera's reader, so it is written before the camera is released
-            if (!useRaw && rr != null) {
-                val raw = withTimeoutOrNull(10_000) { sideD.await() }
+            if (side != null) {
+                val raw = withTimeoutOrNull(if (rr != null) 10_000 else 2_000) { sideD.await() }
                 val result = withTimeoutOrNull(2_000) { firstResult.await() }
-                if (raw != null && result != null) saveRaw(name, l, result, raw, rotation)
+                if (rr != null && raw != null && result != null) saveRaw(name, l, result, raw, rotation)
+                if (testRaw) withContext(Dispatchers.Default) { checkRaw(l, raw, result, job.firstPatches) }
             }
 
             return finish@{
@@ -1497,6 +1505,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     publishPhoto(name, merged.await())
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: IllegalStateException) {
+                    // RAW frames stopped coming or lack their colour data: this lens has to pass the check again
+                    if (useRaw) { rawGain.remove(l.key); rawMisses[l.key] = (rawMisses[l.key] ?: 0) + 1; prefs.rawGain = rawGain.toMap() }
+                    toast("Photo not saved: ${e.message}")
                 } catch (e: OutOfMemoryError) {
                     toast("Not enough memory to merge the photo. Close other apps, or turn off Clean photos in Settings.")
                 } catch (e: Exception) {
@@ -1525,17 +1537,19 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     /**
      * Turns the camera images of one photo into a merged picture, frame by frame.
      *
+     * @param rawGain colour correction for RAW frames; null = the frames are processed ones
+     * @param remember keep the colours of the first frame, to check RAW against
      * @param dng where the untouched first RAW frame is to be saved as well, null = nowhere
      * @param darkRatio how many times darker the highlight frames were asked to be, null = there are none
      */
     private inner class Burst(
         private val l: Lens, private val name: String, private val rotation: Int, private val dng: ImageReader?,
-        private val raw: Boolean, private val yuv: Boolean, private val count: Int, private var darkRatio: Float?,
+        private val rawGain: FloatArray?, private val yuv: Boolean, private val count: Int, private var darkRatio: Float?,
+        private val remember: Boolean,
     ) {
-        var source = if (raw) "RAW" else if (yuv) "YUV" else "JPEG"
-            private set
-        /** RAW turned out to be unusable; the phone's version of the first frame is all there is. */
-        var refused = false
+        val source = if (rawGain != null) "RAW" else if (yuv) "YUV" else "JPEG"
+        /** Colours of the first frame on a coarse grid. */
+        @Volatile var firstPatches: Array<FloatArray>? = null
             private set
         var kept = 0
             private set
@@ -1555,13 +1569,15 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         private val dark = ArrayList<YuvFrame>()
 
         /** Copies the picture out of the camera's buffer and gives the buffer back. */
-        suspend fun read(img: Image, results: Results, side: CompletableDeferred<Image>): YuvFrame = try {
+        suspend fun read(img: Image, results: Results): YuvFrame = try {
             val res = results.of(img)
             light = if (res == null) 0.0 else (res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toDouble() * (res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
-            when {
-                !raw -> plain(img)
-                format == null -> first(img, res, side)
-                else -> RawDeveloper.develop(RawSource.rows(img), format!!)
+            if (rawGain == null) plain(img).also { if (remember && seen == 0) firstPatches = RawDeveloper.patches(it) }
+            else {
+                if (seen == 0 && dng != null && res != null) saveRaw(name, l, res, img, rotation)
+                val f = format ?: RawSource.format(l.chars, res ?: error("No RAW colour data"), img.width, img.height)
+                    ?.let { RawSource.scaled(it, rawGain) }?.also { format = it } ?: error("RAW colour data is incomplete")
+                RawDeveloper.develop(RawSource.rows(img), f)
             }
         } finally {
             img.close()
@@ -1571,17 +1587,6 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             if (yuv) return BurstPhoto.fromImage(img)
             val buf = img.planes[0].buffer
             return BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
-        }
-
-        private suspend fun first(img: Image, res: TotalCaptureResult?, side: CompletableDeferred<Image>): YuvFrame {
-            if (dng != null && res != null) saveRaw(name, l, res, img, rotation)
-            val checked = firstRaw(l, img, res, withTimeoutOrNull(3_000) { side.await() })
-            format = checked.second
-            if (format == null) {
-                refused = true
-                source = "YUV, RAW refused"
-            }
-            return checked.first
         }
 
         /** Merges a normal frame, keeps a dark one for later, drops one that was exposed neither way. */
@@ -1661,29 +1666,24 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         if (CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST in l.chars.availableCaptureRequestKeys) b.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, lastBoost)
     }
 
-    /**
-     * Develops the first RAW frame and compares it with the phone's own version of the same frame. Small
-     * differences in brightness and colour are corrected. If they don't match, the phone's version is
-     * returned without a format, and this lens merges processed frames from now on.
-     */
-    private fun firstRaw(l: Lens, img: Image, res: TotalCaptureResult?, phone: Image?): Pair<YuvFrame, RawFormat?> {
-        val own = phone?.let { BurstPhoto.fromImage(it) }
-        val format = if (res != null) RawSource.format(l.chars, res, img.width, img.height) else null
-        if (format != null && own != null) {
-            val frame = RawDeveloper.develop(RawSource.rows(img), format)
-            val gain = RawDeveloper.compare(frame, own)
-            if (gain != null && gain.all { it in 0.4f..2.5f }) {
-                Log.d("PureCam", "RAW matches the phone's picture within ${gain.joinToString { "%.2f".format(Locale.US, it) }}")
-                if (gain.all { abs(it - 1f) < 0.04f }) return frame to format
-                val fixed = RawSource.scaled(format, gain)
-                return RawDeveloper.develop(RawSource.rows(img), fixed) to fixed
-            }
-            Log.w("PureCam", "RAW not used on ${l.key}: colours differ by ${gain?.joinToString()}; RAW ${RawDeveloper.sample(frame)} phone ${RawDeveloper.sample(own)}")
+    /** Develops one RAW frame and compares it with the phone's own version of the same frame. */
+    private fun checkRaw(l: Lens, img: Image?, res: TotalCaptureResult?, phone: Array<FloatArray>?) {
+        val format = if (img != null && res != null) RawSource.format(l.chars, res, img.width, img.height) else null
+        val own = if (format != null) RawDeveloper.patches(RawDeveloper.develop(RawSource.rows(img!!), format)) else null
+        val gain = if (own != null && phone != null) RawDeveloper.compare(own, phone) else null
+        if (gain != null && gain.all { it in 0.4f..2.5f }) {
+            rawGain[l.key] = gain
+            prefs.rawGain = rawGain.toMap()
+            Log.i("PureCam", "RAW matches the phone's picture on ${l.key}: ${gain.joinToString { "%.2f".format(Locale.US, it) }}")
+        } else {
+            rawMisses[l.key] = (rawMisses[l.key] ?: 0) + 1
+            Log.w("PureCam", "RAW doesn't match on ${l.key} (${rawMisses[l.key]}): format ${format != null}, gain ${gain?.joinToString()}")
         }
-        rawRefused += l.key
-        prefs.rawRefused = rawRefused.toSet()
-        return (own ?: error("The camera didn't deliver a picture")) to null
     }
+
+    /** For the camera report. */
+    fun rawStatus(): String = "matched on " + rawGain.entries.joinToString { (k, g) -> "$k (${g.joinToString("/") { "%.2f".format(Locale.US, it) }})" }.ifEmpty { "no lens yet" } +
+        rawMisses.entries.joinToString("") { "; ${it.value} failed checks on ${it.key}" }
 
     /** Uses the sharpest frame as the reference and merges the others into it. */
     private fun startMerge(frames: List<YuvFrame>): FrameMerger {
@@ -1948,5 +1948,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         /** Most processed and RAW frames the camera may be busy with at once. */
         const val MAX_BURST = 8
         const val MAX_RAW = 6
+        /** Photos on which a lens may fail the RAW colour check before RAW is left alone until the app restarts. */
+        const val RAW_TRIES = 4
     }
 }

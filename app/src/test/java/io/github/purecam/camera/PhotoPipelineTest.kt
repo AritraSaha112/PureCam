@@ -132,13 +132,13 @@ class PhotoPipelineTest {
             for (j in 0 until h) for (i in 0 until w) y[j * w + i] = Curve.SRGB.fromLight(scene(i, j)[0] * 1.2f).toShort()
             u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
         }
-        val gain = RawDeveloper.compare(raw, same)!!
+        val gain = RawDeveloper.compare(RawDeveloper.patches(raw), RawDeveloper.patches(same))!!
         gain.forEach { assertEquals(1.2f, it, 0.05f) }
         val mirrored = YuvFrame(w, h).apply {
             for (j in 0 until h) for (i in 0 until w) y[j * w + i] = same.y[j * w + w - 1 - i]
             u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
         }
-        assertNull(RawDeveloper.compare(raw, mirrored))
+        assertNull(RawDeveloper.compare(RawDeveloper.patches(raw), RawDeveloper.patches(mirrored)))
     }
 
     // ---------------------------------------------------------------- HDR

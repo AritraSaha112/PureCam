@@ -41,10 +41,16 @@ class Settings(context: Context) {
     var hdr: Boolean
         get() = bool("hdr", true)
         set(v) = put("hdr", v)
-    /** Lenses on which RAW colours didn't match; forgotten when the phone gets an update. */
-    var rawRefused: Set<String>
-        get() = if (str("rawRefusedBuild") == Build.DISPLAY) sp.getStringSet("rawRefused", null).orEmpty().toSet() else emptySet()
-        set(v) { put("rawRefusedBuild", Build.DISPLAY); sp.edit().putStringSet("rawRefused", v).apply() }
+    /** Colour correction of each lens' RAW frames, once checked; checked again after a system update. */
+    var rawGain: Map<String, FloatArray>
+        get() = if (str("rawGainBuild") != Build.DISPLAY) emptyMap() else sp.getStringSet("rawGain", null).orEmpty().mapNotNull { line ->
+            val g = line.substringAfterLast('=').split(' ').mapNotNull { it.toFloatOrNull() }
+            if (g.size == 3) line.substringBeforeLast('=') to g.toFloatArray() else null
+        }.toMap()
+        set(v) {
+            put("rawGainBuild", Build.DISPLAY)
+            sp.edit().putStringSet("rawGain", v.map { (k, g) -> "$k=" + g.joinToString(" ") }.toSet()).apply()
+        }
     var grid: Boolean
         get() = bool("grid", true)
         set(v) = put("grid", v)
