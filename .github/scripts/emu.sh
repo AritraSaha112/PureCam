@@ -21,7 +21,7 @@ sleep 45
 step "release (shrunk) build smoke test"
 adb install -r apk/release-x86_64.apk >/dev/null || fail=1
 python3 -I .github/scripts/smoke.py 2>&1 | tee -a "$R"
-[ "${PIPESTATUS[0]}" = 0 ] || fail=1
+if [ "${PIPESTATUS[0]}" != 0 ]; then step "FAILURES (release build), instrumented tests skipped"; exit 1; fi
 adb uninstall io.github.purecam >/dev/null
 
 adb install -r -g app/build/outputs/apk/debug/app-debug.apk >/dev/null || fail=1
@@ -30,8 +30,8 @@ adb install -r -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 run() { # class tag
   step "instrumented $1 $2"
   adb logcat -c
-  adb shell am instrument -w -e class "io.github.purecam.$1" ${2:+-e tag $2} \
-    io.github.purecam.test/androidx.test.runner.AndroidJUnitRunner > out/instr_$1$2.txt 2>&1
+  timeout 1000 adb shell am instrument -w -e class "io.github.purecam.$1" ${2:+-e tag $2} \
+    io.github.purecam.test/androidx.test.runner.AndroidJUnitRunner > out/instr_$1$2.txt 2>&1 || echo "timed out or failed: $1 $2" >> out/instr_$1$2.txt
   adb logcat -d > out/logcat_$1$2.txt
   grep -E "^OK|^FAILURES|^Tests run|^[0-9]+\) |Error in|AssertionError|timed out|not on screen|Exception:|Process crashed|INSTRUMENTATION_RESULT" out/instr_$1$2.txt | head -60 | tee -a "$R"
   grep -q "^OK (" out/instr_$1$2.txt || fail=1

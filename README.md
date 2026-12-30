@@ -6,7 +6,7 @@ An open-source camera for Android, built and tuned for the **Samsung Galaxy S21 
 
 ## Modes
 
-Swipe the viewfinder sideways or tap the mode names: **VIDEO · PHOTO · PORTRAIT · PRO**
+Swipe the viewfinder sideways or tap the mode names: **Night · Video · Photo · Portrait · Pro**
 
 ### Photo, Portrait and Pro: looks (palette button)
 | Look | What it does |
@@ -17,8 +17,19 @@ Swipe the viewfinder sideways or tap the mode names: **VIDEO · PHOTO · PORTRAI
 
 Optional RAW (DNG) keeps the untouched sensor data.
 
-### Clean photos (multi-frame merge)
-On by default (Settings › Clean photos). You only need to hold still while the frames are taken; merging continues afterwards, with zoom, focus and modes usable. PureCam takes 6 to 8 quick frames, aligns them and averages them, which cuts random grain by up to √8 ≈ 2.8× without smearing detail. Areas that moved use a single frame, so there are no ghosts, and are cleaned with an edge-preserving filter instead. Flash photos use one frame. Turn it off to get the original single-frame, unprocessed result. RAW files are always one untouched frame.
+### How a photo is made
+On by default (Settings › Clean photos). Hold still while the ring round the shutter fills; the rest continues in the background, with zoom, focus and modes usable.
+
+1. **Burst.** 6 to 8 normal frames (up to 15 in Night), then two frames three stops darker.
+2. **RAW merging.** In Natural at the lens' own zoom, PureCam develops the sensor's RAW data itself instead of using the phone's processed frames. The first frame is compared with the phone's own version; if the colours don't agree, that lens uses processed (YUV) frames instead. Other looks and digital zoom always use processed frames.
+3. **Merge.** Frames are aligned tile by tile and averaged, which cuts random grain by up to √N without smearing detail. Areas that moved use a single frame, so there are no ghosts.
+4. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. Needs a lens with manual exposure; can be switched off. Not used in Pro.
+5. **Finish on the graphics chip.** Clean-up, light sharpening, tone and colour run in OpenGL ES 3 shaders. If the driver fails or draws nonsense, the processor does the same arithmetic instead.
+
+Flash photos use one frame. RAW files saved alongside (Settings) are always one untouched frame.
+
+### Night
+Exposures of up to about 1/8 s (longer only when it is very dark), as long as a hand can hold, and up to 15 of them. In Photo, PureCam offers Night when the scene is dim.
 
 **Focus and brightness:** tap the picture to focus, then drag up or down (along the sun slider) to make it brighter or darker, also in video. Tap somewhere else to start again at normal brightness.
 
@@ -29,6 +40,7 @@ Person-aware background blur (ML Kit selfie segmentation, runs on the phone). Th
 - **4K or 1080p, 30 or 60 fps** (60 fps when the phone offers it to apps), H.264 or HEVC, 48 kHz stereo AAC audio.
 - **Standard**: stabilised, clean, Rec.709. Upload straight to YouTube (4K30 ≈ 50 Mbps H.264).
 - **Natural**: processing and stabilisation crop off.
+- **HDR 10-bit**: HLG in HEVC, on phones that offer 10-bit recording to apps (Android 13 or later). Otherwise it is greyed out.
 - **PureLog**: a flat log curve through the camera's tone-map, which keeps highlight and shadow detail for grading. Apply `luts/PureLog_to_Rec709.cube` in DaVinci Resolve, Premiere or CapCut, then grade.
 - **All lenses with smooth, animated zooms between them, even while recording.** Video uses the phone's multi-camera zoom system, so the phone hands over between the 0.5×, 1× and 3× modules.
 
@@ -46,5 +58,8 @@ PureCam probes every camera ID, including the ones Samsung hides from the public
 ## Get the APK
 Push this folder to GitHub. GitHub Actions builds `PureCam.apk` and publishes it under **Releases › Latest build**.
 
+## Design
+Each mode has its own hue. All of them have the same lightness in the OKLCH colour space, so they read equally well and none dominates. Whatever touches the picture is neutral, because a tint beside a photo changes how its colours look. Red only ever means recording.
+
 ## Licence
-Apache-2.0
+Apache-2.0. The Figtree typeface is under the SIL Open Font License (`licences/Figtree-OFL.txt`).
