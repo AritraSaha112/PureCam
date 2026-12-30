@@ -87,6 +87,18 @@ class EmulatorTest : Harness() {
         mode("Photo")
     }
 
+    @Test fun shutterPressedWhileSwitchingModeCounts() {
+        onMain { engine.setMode(io.github.purecam.camera.Mode.VIDEO) }
+        waitFor("camera switching") { !ui.ready }
+        onMain { engine.shutter() }
+        waitFor("recording") { ui.recording }
+        SystemClock.sleep(2500)
+        val before = ui.lastUri
+        shutter("Stop recording")
+        waitFor("video saved", 30_000) { !ui.recording && ui.lastUri != before }
+        mode("Photo")
+    }
+
     @Test fun backgroundWhileRecordingSavesTheVideo() {
         mode("Video")
         val before = ui.lastUri

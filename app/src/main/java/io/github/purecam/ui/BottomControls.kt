@@ -231,7 +231,7 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
     val press = animateFloatAsState(if (pressed) 0.88f else 1f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "press")
     val video = ui.mode.video
     val busy = ui.capturing || ui.processing
-    val enabled = ui.ready && (video || !ui.capturing)
+    val enabled = video || !ui.capturing // a press while the camera is switching is remembered
     val inner by animateDpAsState(if (ui.recording) 32.dp else 64.dp, spring(dampingRatio = 0.7f, stiffness = 500f), label = "inner")
     val corner by animateDpAsState(if (ui.recording) 9.dp else 32.dp, tween(200), label = "corner")
     val fill by animateColorAsState(if (video) RecordRed else Color.White, tween(250), label = "fill")
