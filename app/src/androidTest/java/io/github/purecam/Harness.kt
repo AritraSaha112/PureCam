@@ -112,6 +112,19 @@ abstract class Harness {
         SystemClock.sleep(250)
     }
     fun tapText(text: String) { find(By.text(text)).click(); SystemClock.sleep(250) }
+    /** Taps a card of the open look strip, scrolling to it if needed. */
+    fun tapLook(title: String) {
+        val on = io.github.purecam.camera.Look.entries.map { it.title }
+        repeat(10) { k ->
+            device.findObject(By.text(title))?.let { it.click(); SystemClock.sleep(300); return }
+            val y = on.mapNotNull { device.findObjects(By.text(it)).maxByOrNull { o -> o.visibleBounds.centerY() }?.visibleBounds }
+                .filter { it.centerY() > device.displayHeight / 3 }.maxOf { it.centerY() }
+            val (from, to) = if (k < 5) 0.25 to 0.85 else 0.85 to 0.25
+            device.swipe((device.displayWidth * from).toInt(), y, (device.displayWidth * to).toInt(), y, 20)
+            SystemClock.sleep(600)
+        }
+        throw AssertionError("look not found: $title")
+    }
     fun shot(name: String) { SystemClock.sleep(350); dismissForeignDialog(); capture(name) }
 
     /** A screenshot right now, for states that do not last. */

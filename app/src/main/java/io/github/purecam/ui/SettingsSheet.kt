@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -116,8 +119,8 @@ fun SettingsSheet(engine: CameraEngine, onDismiss: () -> Unit) {
                     val offered = when (p) { VideoProfile.LOG -> ui.caps.log; VideoProfile.HDR -> ui.caps.hdrVideo; else -> true }
                     Choice(p.title, if (offered) p.detail else "Not offered to apps on this lens.", ui.videoProfile == p, enabled = offered) { engine.setVideoProfile(p) }
                 }
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Codec.entries.forEach { c -> CodecCard(c, ui.codec == c, Modifier.weight(1f)) { engine.setCodec(c) } }
+                Row(Modifier.height(IntrinsicSize.Max).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Codec.entries.forEach { c -> CodecCard(c, ui.codec == c, Modifier.weight(1f).fillMaxHeight()) { engine.setCodec(c) } }
                 }
                 Toggle(Icons.Rounded.Vibration, "Stabilisation", "Electronic; crops slightly.", ui.stabilization, engine::setStabilization)
             }

@@ -40,8 +40,9 @@ run() { # class tag
   grep -q "^OK (" out/instr_$1$2.txt || fail=1
   if grep -E -A12 "FATAL EXCEPTION|ANR in io.github.purecam" out/logcat_$1$2.txt | head -60 | tee -a "$R" | grep -q .; then fail=1; fi
 }
-run S21LayoutTest ""
 run EmulatorTest ""
+mkdir -p out/photos && adb pull /sdcard/DCIM/PureCam/. out/photos/ >/dev/null; rm -f out/photos/*.mp4 out/photos/*.dng
+run S21LayoutTest ""
 adb shell settings put system font_scale 1.3
 run S21LayoutTest _large
 adb shell settings put system font_scale 1.0
