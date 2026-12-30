@@ -933,7 +933,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
     // ------------------------------------------------------------------ requests
 
+    /** The preview settings changed while a photo was holding the camera. */
+    @Volatile private var previewStale = false
+
     private fun requestPreview() {
+        previewStale = true
         previewSignal.trySend(Unit)
     }
 
@@ -945,6 +949,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val b = dev.createCaptureRequest(if (openVideo) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
             b.addTarget(ps)
             if (recorder != null) recorderSurface?.let { b.addTarget(it) }
+            previewStale = false
             applyCommon(b, still = false)
             s.setRepeatingRequest(b.build(), previewCallback, handler)
         } catch (_: Exception) {
@@ -1436,6 +1441,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 b.build()
             }
             var started = false
+            var exposed = false
             val cb = object : CameraCaptureSession.CaptureCallback() {
                 private var done = 0
                 override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
@@ -1449,6 +1455,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     firstResult.complete(result)
                     done++
                     val part = done / total.toFloat()
+                    if (done >= total) exposed = true
                     // once every frame is exposed the phone may move again
                     main.post { ui.shotProgress = part; if (part >= 1f) ui.processing = true }
                 }
@@ -1509,7 +1516,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     framesTaken.complete(Unit)
                 }
             }
-            framesTaken.await()
+            // Once every frame is exposed the viewfinder may change again, even though the last ones are still being copied
+            while (withTimeoutOrNull(33) { framesTaken.await() } == null) if (exposed && previewStale) startPreviewLocked()
 
             // The RAW image belongs to the camera's reader, so it is written before the camera is released
             if (side != null) {
