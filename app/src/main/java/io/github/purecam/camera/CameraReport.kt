@@ -33,7 +33,7 @@ object CameraReport {
         val listed = runCatching { cm.cameraIdList.toList() }.getOrElse { emptyList() }
         sb.appendLine("Public camera IDs: $listed")
         sb.appendLine("Clean photos: ${if (ui.clean) "on" else "off"}, HDR: ${if (ui.hdr) "on" else "off"}; last shot: ${ui.lastMerge}")
-        sb.appendLine("RAW colours: $raw")
+        sb.appendLine("RAW: ${if (ui.raw) "on" else "off"}; $raw")
         sb.appendLine("Graphics chip: ${GpuFinisher.problem ?: "ready"}; app memory limit: ${Runtime.getRuntime().maxMemory() shr 20} MB")
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching { cm.concurrentCameraIds.map { it.sorted() } }.getOrNull()?.let { sb.appendLine("Concurrent sets: $it") }

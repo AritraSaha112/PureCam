@@ -21,12 +21,13 @@ Optional RAW (DNG) keeps the untouched sensor data.
 On by default (Settings › Clean photos). Hold still while the ring round the shutter fills; the rest continues in the background, with zoom, focus and modes usable.
 
 1. **Burst.** 6 to 8 normal frames (up to 15 in Night), then two frames three stops darker.
-2. **RAW merging.** In Natural at the lens' own zoom, PureCam develops the sensor's RAW data itself instead of using the phone's processed frames. The first photo on each lens is made from processed (YUV) frames while one RAW frame is checked against the phone's own colours; RAW is merged from the next photo on, and only if they agree. Other looks and digital zoom always use processed frames.
-3. **Merge.** Frames are aligned tile by tile and averaged, which cuts random grain by up to √N without smearing detail. Areas that moved use a single frame, so there are no ghosts.
-4. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. Needs a lens with manual exposure; can be switched off. Not used in Pro.
-5. **Finish on the graphics chip.** Clean-up, light sharpening, tone and colour run in OpenGL ES 3 shaders. If the driver fails or draws nonsense, the processor does the same arithmetic instead.
+2. **Merge.** Frames are aligned tile by tile and averaged, which cuts random grain by up to √N without smearing detail. Areas that moved use a single frame, so there are no ghosts.
+3. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. Needs a lens with manual exposure; can be switched off. Not used in Pro.
+4. **Finish on the graphics chip.** Clean-up, light sharpening, tone and colour run in OpenGL ES 3 shaders. If the driver fails or draws nonsense, the processor does the same arithmetic instead.
 
-Flash photos use one frame. RAW files saved alongside (Settings) are always one untouched frame.
+Flash photos use one frame. RAW files saved alongside (Settings) are always one untouched frame, taken as a shot of its own, so the JPEG is the same with RAW on or off.
+
+3.0.0 also merged RAW frames into the JPEG. That is switched off (`MERGE_RAW` in `CameraEngine.kt`): the S21 FE doesn't supply usable colour data with its RAW frames, and photos came out washed out with dark corners.
 
 ### Night
 Exposures of up to about 1/8 s (longer only when it is very dark), as long as a hand can hold, and up to 15 of them. In Photo, PureCam offers Night when the scene is dim.

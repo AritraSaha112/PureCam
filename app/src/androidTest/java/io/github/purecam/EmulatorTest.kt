@@ -179,14 +179,45 @@ class EmulatorTest : Harness() {
 
     @Test fun rawSwitch() {
         if (!has(By.desc("RAW off"))) { note("this emulator camera offers no RAW"); return }
+        // warm-up: the first photo may still be settling
+        takePhoto()
+        val off = colours(takePhoto())
+        val offInfo = ui.lastMerge
+        val files = rawCount()
         tapDesc("RAW off")
         waitFor("ready") { ui.raw && ui.ready }
         SystemClock.sleep(1000)
         val before = ui.lastUri
-        takePhoto()
+        val on = colours(takePhoto())
+        note("RAW off: ${off.joinToString()} $offInfo")
+        note("RAW on: ${on.joinToString()} ${ui.lastMerge}")
         assertNotEquals(before, ui.lastUri)
+        waitFor("DNG saved") { rawCount() == files + 1 }
+        // the switch adds a file; it must not change the photo
+        for (k in on.indices) assertEquals("RAW on changed the photo", off[k], on[k], 8f)
+        assertTrue("photo made from RAW: ${ui.lastMerge}", "RAW" !in ui.lastMerge)
+        // two photos in a row, to catch anything that only starts after the first one
+        val again = colours(takePhoto())
+        for (k in on.indices) assertEquals("second RAW photo differs", off[k], again[k], 8f)
         tapDesc("RAW on")
     }
+
+    /** Mean red, green, blue and mean colourfulness of a photo. */
+    private fun colours(uri: android.net.Uri): List<Float> {
+        val b = context.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+        val sums = FloatArray(4)
+        for (j in 0 until 40) for (i in 0 until 40) {
+            val p = b.getPixel((i * 2 + 1) * b.width / 80, (j * 2 + 1) * b.height / 80)
+            val c = intArrayOf((p shr 16) and 255, (p shr 8) and 255, p and 255)
+            for (k in 0 until 3) sums[k] += c[k] / 1600f
+            sums[3] += (c.max() - c.min()) / 1600f
+        }
+        return sums.toList()
+    }
+
+    private fun rawCount(): Int = context.contentResolver.query(
+        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "_display_name LIKE '%.dng'", null, null,
+    )?.use { it.count } ?: 0
 
     @Test fun brightnessSliderAtTheFocusBox() {
         val vf = find(By.desc("Viewfinder")).visibleBounds
