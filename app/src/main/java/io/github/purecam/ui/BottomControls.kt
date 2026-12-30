@@ -51,6 +51,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.onPlaced
@@ -110,7 +112,8 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
     Box(Modifier.fillMaxWidth().heightIn(min = Touch), contentAlignment = Alignment.Center) {
         Row(
             Modifier
-                .graphicsLayer { alpha = if (hidden) 0f else 1f }
+                // not drawn rather than transparent: screen readers don't notice when transparent things come back
+                .then(if (hidden) Modifier.clearAndSetSemantics { }.drawWithContent { } else Modifier)
                 .glass()
                 .padding(horizontal = 5.dp)
                 .drawBehind {
