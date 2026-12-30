@@ -28,7 +28,12 @@ jobs:
           gradle-version: "8.10.2"
 
       - name: Unit tests
-        run: gradle testDebugUnitTest --no-daemon
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon 2>&1 | tee /tmp/unit.txt || {
+            grep -E "^e: |FAILED|Error:|What went wrong" -A2 /tmp/unit.txt | head -30 | sed 's/^/::error::/'
+            exit 1
+          }
       - name: Lint
         run: gradle lintDebug --no-daemon
       - name: Release APK as it would be published (arm64)
