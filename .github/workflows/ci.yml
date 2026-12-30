@@ -1,0 +1,104 @@
+name: CI
+
+# Tests only. Publishing the app is build.yml's job and happens from main.
+on:
+  push:
+    branches: [ui-2.5]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon 2>&1 | tee /tmp/unit.txt || {
+            grep -E "^e: |FAILED|Error:|What went wrong" -A2 /tmp/unit.txt | head -30 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Lint
+        run: gradle lintDebug --no-daemon
+      - name: Release APK as it would be published (arm64)
+        run: |
+          gradle assembleRelease --no-daemon
+          mkdir -p apk && cp app/build/outputs/apk/release/app-release.apk apk/release-arm64.apk
+      - name: Release APK for the emulator, and the test APKs
+        run: |
+          gradle assembleRelease -PextraAbi=x86_64 --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk apk/release-x86_64.apk
+          gradle assembleDebug assembleDebugAndroidTest --no-daemon
+      - name: Report build
+        run: |
+          mkdir -p out
+          { echo "commit $GITHUB_SHA run $GITHUB_RUN_ID"
+            ls -l apk app/build/outputs/apk/debug
+            echo "arm64 release native libs:"; unzip -l apk/release-arm64.apk | grep "lib/" || true
+            echo "lint:"; grep -E "[0-9]+ errors?, [0-9]+ warnings?|: Error:" app/build/reports/lint-results-debug.txt | head -40
+          } > out/build.txt
+          cp app/build/reports/lint-results-debug.txt out/lint.txt
+          cat out/build.txt
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator tests
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096M
+          heap-size: 576M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
+          script: bash .github/scripts/emu.sh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: ci-out
+          path: out
+
+  # Copies screenshots and results to the throwaway branch ci-shots so they can be looked at.
+  publish-shots:
+    needs: test
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: ci-out
+          path: out
+      - name: Force-push to ci-shots
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          git init -q && git checkout -q -b ci-shots
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "CI results for $GITHUB_SHA (run $GITHUB_RUN_ID)"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-shots
