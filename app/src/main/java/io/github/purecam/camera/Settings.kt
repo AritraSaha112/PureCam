@@ -1,6 +1,7 @@
 package io.github.purecam.camera
 
 import android.content.Context
+import android.os.Build
 
 enum class Flash { OFF, AUTO, ON, TORCH }
 
@@ -40,6 +41,10 @@ class Settings(context: Context) {
     var hdr: Boolean
         get() = bool("hdr", true)
         set(v) = put("hdr", v)
+    /** Lenses on which RAW colours didn't match; forgotten when the phone gets an update. */
+    var rawRefused: Set<String>
+        get() = if (str("rawRefusedBuild") == Build.DISPLAY) sp.getStringSet("rawRefused", null).orEmpty().toSet() else emptySet()
+        set(v) { put("rawRefusedBuild", Build.DISPLAY); sp.edit().putStringSet("rawRefused", v).apply() }
     var grid: Boolean
         get() = bool("grid", true)
         set(v) = put("grid", v)

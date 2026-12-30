@@ -199,6 +199,13 @@ object RawDeveloper {
         return gain
     }
 
+    /** Red/green/blue in percent of white on a 4×4 grid, for the log. */
+    fun sample(f: YuvFrame): String {
+        val a = Array(3) { FloatArray(16) }
+        blocks(f, 4, a)
+        return (0 until 16).joinToString(" ") { i -> (0..2).joinToString("/") { "%.0f".format(a[it][i] * 100) } }
+    }
+
     private fun blocks(f: YuvFrame, n: Int, out: Array<FloatArray>) {
         for (bj in 0 until n) for (bi in 0 until n) {
             var r = 0f

@@ -144,6 +144,11 @@ float tone(float b) {
     return t + uLift * smooth_(2.5, 4.5, -b) * (1.0 - smooth_(8.0, 11.0, -b));
 }
 
+float grid(ivec2 a, ivec2 b, vec2 f, ivec2 o) {
+    return mix(mix(texelFetch(uGrid, a + o, 0).r, texelFetch(uGrid, ivec2(b.x, a.y) + o, 0).r, f.x),
+        mix(texelFetch(uGrid, ivec2(a.x, b.y) + o, 0).r, texelFetch(uGrid, b + o, 0).r, f.x), f.y);
+}
+
 vec3 hdr(ivec2 p, float brightest, vec3 c) {
     float t = smooth_(0.80, 0.96, brightest);
     int sy = texelFetch(uShortY, p, 0).r;
@@ -153,14 +158,14 @@ vec3 hdr(ivec2 p, float brightest, vec3 c) {
         c += (s - c) * t;
     }
     float x = log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0 / 4096.0));
-    ivec2 last = textureSize(uGrid, 0) - 1;
+    // one plain texture: a on the left, b on the right
+    ivec2 half_ = ivec2(textureSize(uGrid, 0).x / 2, 0);
+    ivec2 last = ivec2(half_.x, textureSize(uGrid, 0).y) - 1;
     vec2 g = clamp((vec2(p) + 0.5) / 8.0 - 0.5, vec2(0.0), vec2(last));
     ivec2 g0 = ivec2(g);
     ivec2 g1 = min(g0 + 1, last);
     vec2 f = g - vec2(g0);
-    vec2 ab = mix(mix(texelFetch(uGrid, g0, 0).rg, texelFetch(uGrid, ivec2(g1.x, g0.y), 0).rg, f.x),
-        mix(texelFetch(uGrid, ivec2(g0.x, g1.y), 0).rg, texelFetch(uGrid, g1, 0).rg, f.x), f.y);
-    float b = ab.x * x + ab.y;
+    float b = grid(g0, g1, f, ivec2(0)) * x + grid(g0, g1, f, half_);
     c *= exp2(tone(b) - b);
     float m = top(c);
     if (m > 0.8) {

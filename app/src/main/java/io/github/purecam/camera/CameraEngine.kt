@@ -262,12 +262,14 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private val hdrRefused = ConcurrentHashMap.newKeySet<String>()
 
     init {
+        GpuFinisher.guard(app.filesDir)
         val set = lensSource(cm)
         ui.photoLenses = set.photo
         ui.videoLenses = set.video
         ui.raw = prefs.raw
         ui.clean = prefs.clean
         ui.hdr = prefs.hdr
+        rawRefused += prefs.rawRefused
         ui.grid = prefs.grid
         ui.sound = prefs.sound
         ui.volumeShutter = prefs.volumeShutter
@@ -1627,9 +1629,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 val fixed = RawSource.scaled(format, gain)
                 return RawDeveloper.develop(RawSource.rows(img), fixed) to fixed
             }
-            Log.w("PureCam", "RAW not used on ${l.key}: colours differ by ${gain?.joinToString()}")
+            Log.w("PureCam", "RAW not used on ${l.key}: colours differ by ${gain?.joinToString()}; RAW ${RawDeveloper.sample(frame)} phone ${RawDeveloper.sample(own)}")
         }
         rawRefused += l.key
+        prefs.rawRefused = rawRefused.toSet()
         return (own ?: error("The camera didn't deliver a picture")) to null
     }
 
