@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.purecam"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.6.0"
+        versionCode = 10
+        versionName = "3.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

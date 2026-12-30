@@ -39,19 +39,15 @@ object BurstPhoto {
         return f
     }
 
-    private fun copyPlane(src: ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, out: ByteArray) {
+    private fun copyPlane(src: ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, out: ShortArray) {
         val buf = src.duplicate()
         val base = buf.position()
         val row = ByteArray((w - 1) * pixelStride + 1)
         for (j in 0 until h) {
             buf.position(base + j * rowStride)
-            if (pixelStride == 1) {
-                buf.get(out, j * w, w)
-            } else {
-                buf.get(row, 0, row.size)
-                var k = 0
-                for (i in 0 until w) { out[j * w + i] = row[k]; k += pixelStride }
-            }
+            buf.get(row, 0, row.size)
+            var k = 0
+            for (i in 0 until w) { out[j * w + i] = ((row[k].toInt() and 255) * FP).toShort(); k += pixelStride }
         }
     }
 
@@ -74,52 +70,25 @@ object BurstPhoto {
                     val cr = (c shr 16) and 255
                     val cg = (c shr 8) and 255
                     val cb = c and 255
-                    f.y[(2 * cj + dy) * w + 2 * ci + dx] = ((19595 * cr + 38470 * cg + 7471 * cb + 32768) shr 16).toByte()
+                    f.y[(2 * cj + dy) * w + 2 * ci + dx] = ((19595 * cr + 38470 * cg + 7471 * cb + 2048) shr 12).toShort()
                     r += cr; g += cg; b += cb
                 }
-                f.u[cj * f.cw + ci] = (128 + ((-11059 * r - 21709 * g + 32768 * b) / 262144f).roundToInt()).coerceIn(0, 255).toByte()
-                f.v[cj * f.cw + ci] = (128 + ((32768 * r - 27439 * g - 5329 * b) / 262144f).roundToInt()).coerceIn(0, 255).toByte()
+                f.u[cj * f.cw + ci] = (128 * FP + ((-11059 * r - 21709 * g + 32768 * b) / 16384f).roundToInt()).toShort()
+                f.v[cj * f.cw + ci] = (128 * FP + ((32768 * r - 27439 * g - 5329 * b) / 16384f).roundToInt()).toShort()
             }
         }
         bmp.recycle()
         return f
     }
 
-    /** Full-range BT.601, the encoding Android cameras use for YUV photos. Colour is interpolated smoothly. */
-    fun toBitmap(f: YuvFrame): Bitmap {
-        val bmp = Bitmap.createBitmap(f.w, f.h, Bitmap.Config.ARGB_8888)
-        val w = f.w
-        val strip = 64
-        val strips = (f.h + strip - 1) / strip
-        Rows.run(strips) { a, b ->
-            val px = IntArray(w * strip)
-            for (s in a until b) {
-                val y0 = s * strip
-                val n = min(strip, f.h - y0)
-                for (j in y0 until y0 + n) {
-                    val cj = j shr 1
-                    val cj2 = (if (j and 1 == 0) cj - 1 else cj + 1).coerceIn(0, f.ch - 1)
-                    val r1 = cj * f.cw
-                    val r2 = cj2 * f.cw
-                    for (i in 0 until w) {
-                        val ci = i shr 1
-                        val ci2 = (if (i and 1 == 0) ci - 1 else ci + 1).coerceIn(0, f.cw - 1)
-                        val u = 9 * (f.u[r1 + ci].toInt() and 255) + 3 * (f.u[r1 + ci2].toInt() and 255) +
-                            3 * (f.u[r2 + ci].toInt() and 255) + (f.u[r2 + ci2].toInt() and 255) - 2048
-                        val v = 9 * (f.v[r1 + ci].toInt() and 255) + 3 * (f.v[r1 + ci2].toInt() and 255) +
-                            3 * (f.v[r2 + ci].toInt() and 255) + (f.v[r2 + ci2].toInt() and 255) - 2048
-                        val y = ((f.y[j * w + i].toInt() and 255) shl 16) + 32768
-                        val r = ((y + 5743 * v) shr 16).coerceIn(0, 255)
-                        val g = ((y - 1410 * u - 2925 * v) shr 16).coerceIn(0, 255)
-                        val bl = ((y + 7258 * u) shr 16).coerceIn(0, 255)
-                        px[(j - y0) * w + i] = (255 shl 24) or (r shl 16) or (g shl 8) or bl
-                    }
-                }
-                // setPixels only touches its own rows, but keep bitmap access single-threaded
-                synchronized(bmp) { bmp.setPixels(px, 0, w, 0, y0, w, n) }
-            }
-        }
-        return bmp
+    /** Turns a merged picture into a bitmap, on the graphics chip if possible. The second value tells whether it was. */
+    fun finish(f: Finish): Pair<Bitmap, Boolean> {
+        val bmp = Bitmap.createBitmap(f.base.w, f.base.h, Bitmap.Config.ARGB_8888)
+        // keep bitmap access to one thread at a time
+        val sink = PixelSink { y0, rows, px -> synchronized(bmp) { bmp.setPixels(px, 0, bmp.width, 0, y0, bmp.width, rows) } }
+        val gpu = GpuFinisher.render(f, sink)
+        if (!gpu) CpuFinisher.render(f, sink)
+        return bmp to gpu
     }
 
     fun writeExif(to: ExifInterface, r: CaptureResult, ch: CameraCharacteristics, time: Date) {
@@ -151,6 +120,7 @@ object BurstPhoto {
         to.setAttribute(ExifInterface.TAG_FLASH, if (r.get(CaptureResult.FLASH_STATE) == CaptureResult.FLASH_STATE_FIRED) "1" else "0")
     }
 
-    /** Merging needs up to about 16 bytes per pixel; checks that the app may use that much at all. */
-    fun enoughMemory(w: Int, h: Int): Boolean = Runtime.getRuntime().maxMemory() > w.toLong() * h * 20
+    /** Merging needs up to about 24 bytes per pixel, highlights about 8 more; checks that the app may use that much at all. */
+    fun enoughMemory(w: Int, h: Int, highlights: Boolean = false): Boolean =
+        Runtime.getRuntime().maxMemory() > w.toLong() * h * (if (highlights) 34 else 25)
 }

@@ -23,7 +23,7 @@ class EmulatorTest : Harness() {
             tapDesc("Switch camera")
             waitFor("back camera") { ui.ready && ui.lens?.front == false }
         }
-        if (ui.mode.label != "PHOTO") mode("PHOTO")
+        if (ui.mode.label != "Photo") mode("Photo")
     }
 
     @After fun stop() {
@@ -50,12 +50,12 @@ class EmulatorTest : Harness() {
         pickLook(Look.VIVID)
         decode(takePhoto())
         pickLook(Look.NATURAL)
-        mode("PORTRAIT")
+        mode("Portrait")
         decode(takePhoto())
-        mode("PRO")
+        mode("Pro")
         shot("emu_pro")
         decode(takePhoto())
-        mode("PHOTO")
+        mode("Photo")
     }
 
     @Test fun frontCameraPhoto() {
@@ -70,7 +70,7 @@ class EmulatorTest : Harness() {
     }
 
     @Test fun video() {
-        mode("VIDEO")
+        mode("Video")
         val before = ui.lastUri
         shutter("Start recording")
         waitFor("recording") { ui.recording }
@@ -84,11 +84,11 @@ class EmulatorTest : Harness() {
         }
         note("video saved, $ms ms")
         assertTrue(ms > 1000)
-        mode("PHOTO")
+        mode("Photo")
     }
 
     @Test fun backgroundWhileRecordingSavesTheVideo() {
-        mode("VIDEO")
+        mode("Video")
         val before = ui.lastUri
         shutter("Start recording")
         waitFor("recording") { ui.recording }
@@ -97,7 +97,7 @@ class EmulatorTest : Harness() {
         waitFor("stopped and saved") { !ui.recording && ui.lastUri != before }
         foreground()
         shot("emu_back_from_recording")
-        mode("PHOTO")
+        mode("Photo")
     }
 
     @Test fun backgroundDuringProcessingStillSaves() {
@@ -126,8 +126,8 @@ class EmulatorTest : Harness() {
         val before = ui.lastUri
         shutter()
         waitFor("processing", 60_000) { ui.processing || ui.lastUri != before }
-        mode("VIDEO")
-        mode("PHOTO")
+        mode("Video")
+        mode("Photo")
         waitFor("saved", 90_000) { ui.lastUri != before && !ui.capturing }
         decode(ui.lastUri!!)
     }
@@ -193,7 +193,7 @@ class EmulatorTest : Harness() {
         val set = ui.ev
         waitFor("camera got it") { engine.lastPreviewEv == set }
         shot("emu_brightness_up")
-        assertEquals("PHOTO", ui.mode.label)
+        assertEquals("Photo", ui.mode.label)
         assertEquals(zoom, ui.zoom)
         SystemClock.sleep(6000)
         assertEquals("kept while framing", set, ui.ev)
@@ -205,24 +205,68 @@ class EmulatorTest : Harness() {
         device.click(vf.left + 40, vf.centerY() - 200)
         waitFor("new spot starts normal") { ui.ev == 0 && engine.lastPreviewEv == 0 }
         waitFor("box disappears", 15_000) { ui.focusPoint == null && !has(By.desc("Brightness")) }
-        mode("VIDEO")
+        mode("Video")
         device.click(vf.centerX(), vf.centerY())
         waitFor("slider in video") { has(By.desc("Brightness")) }
         drag(-250)
         waitFor("brighter video") { ui.ev > 0 && engine.lastPreviewEv == ui.ev }
         shot("emu_brightness_video")
-        mode("PHOTO")
+        mode("Photo")
         waitFor("mode change resets") { ui.ev == 0 && ui.focusPoint == null }
+    }
+
+    @Test fun nightPhoto() {
+        mode("Night")
+        shot("emu_night")
+        val before = ui.lastUri
+        shutter()
+        waitFor("frames being taken", 20_000) { ui.capturing || ui.lastUri != before }
+        SystemClock.sleep(150)
+        capture("emu_night_shooting")
+        waitFor("photo saved", 120_000) { ui.lastUri != before && !ui.capturing }
+        note("night: ${ui.lastMerge}")
+        assertTrue(ui.lastMerge, "at night" in ui.lastMerge)
+        decode(ui.lastUri!!)
+        mode("Photo")
+    }
+
+    /** The graphics chip must give the same picture as the processor. */
+    @Test fun graphicsChipMatchesProcessor() {
+        val w = 640
+        val h = 480
+        fun scene(light: Float, seed: Long) = io.github.purecam.camera.YuvFrame(w, h).apply {
+            val r = java.util.Random(seed)
+            for (j in 0 until h) for (i in 0 until w) {
+                val v = (if (i < w / 2) 0.02f + 0.2f * ((i / 20 + j / 20) and 1) else 1.5f + 2f * ((i / 30) and 1)) * light
+                y[j * w + i] = (io.github.purecam.camera.Curve.SRGB.fromLight(v) + r.nextInt(97) - 48).coerceIn(0, 4080).toShort()
+            }
+            for (c in u.indices) { u[c] = (1900 + r.nextInt(60)).toShort(); v[c] = (2150 + r.nextInt(60)).toShort() }
+        }
+        fun finish(): io.github.purecam.camera.Finish {
+            val base = io.github.purecam.camera.FrameMerger(scene(1f, 1)).also { it.add(scene(1f, 2)) }.result()
+            val dark = io.github.purecam.camera.FrameMerger(scene(0.125f, 3)).result()
+            return io.github.purecam.camera.Finish(base, io.github.purecam.camera.Hdr.combine(base, dark, 8f)!!, 1f, 0.3f)
+        }
+        val a = IntArray(w * h)
+        val b = IntArray(w * h)
+        val ok = io.github.purecam.camera.GpuFinisher.render(finish()) { y0, n, px -> px.copyInto(a, y0 * w, 0, n * w) }
+        note("graphics chip: ok=$ok problem=${io.github.purecam.camera.GpuFinisher.problem}")
+        if (!ok) return // the app falls back to the processor
+        io.github.purecam.camera.CpuFinisher.render(finish()) { y0, n, px -> synchronized(b) { px.copyInto(b, y0 * w, 0, n * w) } }
+        var most = 0
+        for (p in a.indices) for (s in intArrayOf(0, 8, 16)) most = maxOf(most, Math.abs(((a[p] shr s) and 255) - ((b[p] shr s) and 255)))
+        note("graphics chip against processor: largest difference $most of 255")
+        assertTrue("differs by $most", most <= 3)
     }
 
     @Test fun swipeChangesMode() {
         val vf = find(By.desc("Viewfinder")).visibleBounds
         device.swipe(vf.centerX() + 300, vf.centerY(), vf.centerX() - 300, vf.centerY(), 15)
-        waitFor("portrait") { ui.mode.label == "PORTRAIT" && ui.ready }
+        waitFor("portrait") { ui.mode.label == "Portrait" && ui.ready }
         device.click(vf.centerX(), vf.centerY())
         waitFor("focus ring") { ui.focusPoint != null }
         shot("emu_focus")
         device.swipe(vf.centerX() - 300, vf.centerY(), vf.centerX() + 300, vf.centerY(), 15)
-        waitFor("photo") { ui.mode.label == "PHOTO" && ui.ready }
+        waitFor("photo") { ui.mode.label == "Photo" && ui.ready }
     }
 }

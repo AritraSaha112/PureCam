@@ -1,0 +1,203 @@
+package io.github.purecam.camera
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Random
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+class PhotoPipelineTest {
+    private val iso = 50..3200
+    private val ns = 50_000L..500_000_000L
+    private val ms = 1_000_000L
+
+    // ---------------------------------------------------------------- exposure
+
+    @Test fun nightUsesLongerExposuresAndLessGain() {
+        val now = Exposure(3200, 33 * ms)
+        val e = ShotPlan.night(now, iso, ns, steady = true, zoom = 1f)
+        assertTrue("$e", e.ns > now.ns && e.ns <= 240 * ms && e.iso <= 3200)
+        assertEquals("a little brighter than the viewfinder", 1.6, e.light / now.light, 0.1)
+        assertEquals("whole 50 Hz periods", 0L, e.ns % (10 * ms))
+        assertTrue(ShotPlan.nightFrames(e) in 6..15)
+    }
+
+    @Test fun nightHoldsShorterWhenZoomedOrUnsteady() {
+        val now = Exposure(1600, 33 * ms)
+        val a = ShotPlan.night(now, iso, ns, steady = true, zoom = 1f)
+        assertTrue(ShotPlan.night(now, iso, ns, steady = false, zoom = 1f).ns < a.ns)
+        assertTrue(ShotPlan.night(now, iso, ns, steady = true, zoom = 3f).ns < a.ns)
+    }
+
+    @Test fun nightInDaylightDoesNotOverexpose() {
+        val now = Exposure(50, 1 * ms)
+        val e = ShotPlan.night(now, iso, ns, steady = true, zoom = 1f)
+        assertTrue("$e", e.light / now.light < 1.7 && e.iso == 50)
+    }
+
+    @Test fun darkFrameIsThreeStopsDown() {
+        val (e, ratio) = ShotPlan.dark(Exposure(100, 10 * ms), iso, ns)!!
+        assertEquals(8f, ratio, 0.1f)
+        assertEquals(100, e.iso)
+        // at the shortest exposure the gain has to go down instead
+        val (f, r) = ShotPlan.dark(Exposure(400, 60_000), iso, ns)!!
+        assertEquals(50_000L, f.ns)
+        assertEquals(8f, r, 0.3f)
+        assertNull("nothing darker is possible", ShotPlan.dark(Exposure(50, 60_000), iso, ns))
+    }
+
+    @Test fun framesAreJudgedByTheirRealExposure() {
+        assertEquals(ShotPlan.Kind.NORMAL, ShotPlan.kind(100.0, 104.0))
+        assertEquals(ShotPlan.Kind.DARK, ShotPlan.kind(100.0, 12.5))
+        assertEquals(ShotPlan.Kind.UNUSABLE, ShotPlan.kind(100.0, 55.0))
+        assertEquals(ShotPlan.Kind.UNUSABLE, ShotPlan.kind(100.0, 200.0))
+    }
+
+    @Test fun nightHintDoesNotFlicker() {
+        val between = Exposure(500, 33 * ms)
+        assertTrue(ShotPlan.dim(between, already = true))
+        assertFalse(ShotPlan.dim(between, already = false))
+    }
+
+    // ---------------------------------------------------------------- RAW
+
+    private val w = 192
+    private val h = 160
+    private val black = 64
+    private val white = 1023
+
+    private fun format(colour: IntArray, toe: Float = 0.002f): RawFormat {
+        val wb = floatArrayOf(2f, 1f, 1.6f)
+        return RawFormat(
+            w, h, colour, FloatArray(4) { black.toFloat() }, white.toFloat(), FloatArray(4) { wb[colour[it]] },
+            floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), Curve(toe),
+        )
+    }
+
+    /** [scene] gives red, green, blue light at a position. */
+    private fun shoot(f: RawFormat, noise: Double = 0.0, seed: Long = 1, scene: (Int, Int) -> FloatArray): RawRows {
+        val r = Random(seed)
+        val data = Array(h) { j ->
+            ShortArray(w) { i ->
+                val k = (j and 1) * 2 + (i and 1)
+                val v = scene(i, j)[f.colour[k]] / f.gain[k]
+                (black + minOf(v, 1f) * (white - black) + r.nextGaussian() * noise).toInt().coerceIn(0, white).toShort()
+            }
+        }
+        return RawRows { row, out -> data[row].copyInto(out) }
+    }
+
+    private fun rgb(f: Finish): Array<IntArray> {
+        val out = Array(h) { IntArray(w) }
+        CpuFinisher.render(f) { y0, rows, px -> for (j in 0 until rows) px.copyInto(out[y0 + j], 0, j * w, (j + 1) * w) }
+        return out
+    }
+
+    private fun flat(y: Int, u: Int = 128, v: Int = 128) = YuvFrame(w, h).apply {
+        this.y.fill((y * FP).toShort()); this.u.fill((u * FP).toShort()); this.v.fill((v * FP).toShort())
+    }
+
+    @Test fun rawColoursAreRightForEveryFilterLayout() {
+        val light = floatArrayOf(0.5f, 0.2f, 0.1f)
+        for (layout in listOf(intArrayOf(0, 1, 1, 2), intArrayOf(1, 0, 2, 1), intArrayOf(1, 2, 0, 1), intArrayOf(2, 1, 1, 0))) {
+            val f = format(layout)
+            val frame = RawDeveloper.develop(shoot(f) { _, _ -> light }, f)
+            val px = rgb(Finish(FrameMerger(frame).result(), null, 0f, 0f))
+            for ((j, i) in listOf(0 to 0, 80 to 90, 81 to 91, 159 to 191)) for (c in 0..2) {
+                val got = (px[j][i] shr (16 - 8 * c)) and 255
+                assertEquals("layout ${layout.toList()} at $i,$j channel $c", Curve.srgb(light[c]) * 255, got.toFloat(), 2f)
+            }
+        }
+    }
+
+    @Test fun darkNoiseDoesNotShiftBrightness() {
+        val f = format(intArrayOf(0, 1, 1, 2), toe = 0.01f)
+        val grey = floatArrayOf(0.01f, 0.01f, 0.01f)
+        val m = FrameMerger(RawDeveloper.develop(shoot(f, 6.0, 1) { _, _ -> grey }, f))
+        for (k in 2L..8L) m.add(RawDeveloper.develop(shoot(f, 6.0, k) { _, _ -> grey }, f))
+        val px = rgb(Finish(m.result(), null, 1f, 0f))
+        val green = px.sumOf { row -> row.sumOf { (it shr 8) and 255 } } / (w * h).toFloat()
+        assertEquals(Curve.srgb(0.01f) * 255, green, 2.5f)
+    }
+
+    @Test fun rawIsRefusedWhenItShowsSomethingElse() {
+        val f = format(intArrayOf(0, 1, 1, 2))
+        val scene = { i: Int, j: Int -> FloatArray(3) { 0.05f + 0.4f * i / w } }
+        val raw = RawDeveloper.develop(shoot(f, scene = scene), f)
+        val same = YuvFrame(w, h).apply {
+            for (j in 0 until h) for (i in 0 until w) y[j * w + i] = Curve.SRGB.fromLight(scene(i, j)[0] * 1.2f).toShort()
+            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+        }
+        val gain = RawDeveloper.compare(raw, same)!!
+        gain.forEach { assertEquals(1.2f, it, 0.05f) }
+        val mirrored = YuvFrame(w, h).apply {
+            for (j in 0 until h) for (i in 0 until w) y[j * w + i] = same.y[j * w + w - 1 - i]
+            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+        }
+        assertNull(RawDeveloper.compare(raw, mirrored))
+    }
+
+    // ---------------------------------------------------------------- HDR
+
+    /** Left half: a dim room. Right half: a window [stops] times brighter than white, with a pattern in it. */
+    private fun window(exposure: Float) = YuvFrame(w, h).apply {
+        val r = Random(3)
+        for (j in 0 until h) for (i in 0 until w) {
+            val light = if (i < w / 2) 0.05f + 0.1f * ((i / 8 + j / 8) and 1) else if ((i / 16 + j / 16) and 1 == 0) 2f else 5f
+            y[j * w + i] = (Curve.SRGB.fromLight(light * exposure) + r.nextInt(17) - 8).coerceIn(0, Curve.WHITE).toShort()
+        }
+        u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+    }
+
+    @Test fun burntWindowGetsItsDetailBack() {
+        val base = FrameMerger(window(1f)).result()
+        assertTrue(Hdr.burnt(base) > 0.4f)
+        val hdr = Hdr.combine(base, FrameMerger(window(1 / 8f)).result(), 8f)
+        assertNotNull(hdr)
+        assertEquals("exposure ratio", 8f, hdr!!.k, 1f)
+        val px = rgb(Finish(base, hdr, 0f, 0f))
+        val a = (px[72][w / 2 + 40] shr 8) and 255
+        val b = (px[72][w / 2 + 56] shr 8) and 255
+        assertTrue("window pattern visible again: $a and $b", abs(a - b) > 12)
+        assertTrue("window still brighter than the room", minOf(a, b) > ((px[72][20] shr 8) and 255) + 40)
+    }
+
+    @Test fun nothingChangesWithoutBurntHighlights() {
+        val base = FrameMerger(flat(120)).result()
+        assertTrue(Hdr.burnt(base) < Hdr.WORTH_IT)
+        assertNull(Hdr.combine(base, FrameMerger(flat(45)).result(), 8f))
+    }
+
+    @Test fun toneKeepsTheOrderOfBrightness() {
+        for (press in listOf(0f, 0.5f, 1f)) for (lift in listOf(0f, 0.9f)) {
+            var last = -100f
+            for (k in -120..50) {
+                val t = Hdr.tone(k / 10f, press, lift)
+                assertTrue("$press $lift ${k / 10f}", t > last)
+                last = t
+            }
+        }
+        assertTrue("fits on the screen", Hdr.tone(4f, 1f, 0f) < 0f)
+    }
+
+    @Test fun curvesAreInverses() {
+        for (toe in listOf(0f, 0.001f, 0.03f)) for (x in listOf(0f, 0.001f, 0.02f, 0.2f, 0.7f, 1f)) {
+            val c = Curve(toe)
+            assertEquals(x, c.light(c.fromLight(x).toFloat()), 0.0006f + x * 0.002f)
+        }
+        assertTrue(sqrt(1f) == 1f && Curve(0.01f).fromLight(-0.005f) < 0)
+    }
+
+    @Test fun mergingManyFramesStaysInRange() {
+        val m = FrameMerger(flat(255))
+        repeat(14) { m.add(flat(255)) }
+        assertEquals(15, m.frames)
+        assertEquals(15f, m.averageFrames(), 0.01f)
+        val r = m.result()
+        assertTrue(r.y.all { it == (255 * FP).toShort() })
+    }
+}

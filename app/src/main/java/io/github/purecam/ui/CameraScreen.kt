@@ -25,6 +25,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -112,9 +116,29 @@ fun CameraScreen(engine: CameraEngine) {
 
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val density = LocalDensity.current
-    var controlsHeight by remember { mutableStateOf(136.dp) }
+    var controlsHeight by remember { mutableStateOf(156.dp) }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+    // Small copies of the viewfinder for the look cards, only while they are open
+    var live by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(panel) {
+        if (panel != Panel.LOOKS) { live = null; return@LaunchedEffect }
+        while (true) {
+            textureView[0]?.takeIf { it.isAvailable && ui.ready }?.getBitmap(LIVE_W, LIVE_H)?.let { live = it.asImageBitmap() }
+            delay(500)
+        }
+    }
+
+    val accent = accentOf(ui.mode)
+    val glow = animateColorAsState(accent.main, tween(500), label = "glow")
+
+    ModeColours(ui.mode) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Ink).drawBehind {
+            // a breath of the mode's colour behind the controls, well away from the picture
+            val c = Offset(size.width / 2, size.height * 1.02f)
+            drawRect(Brush.radialGradient(listOf(glow.value.copy(alpha = 0.20f), Color.Transparent), c, size.width * 0.75f))
+        },
+    ) {
         // The photo preview sits under the top bar. Whatever floats over the picture ends at its bottom
         // edge, in every mode, so the zoom buttons never straddle the edge or move between modes.
         val photoBottom = topInset + TopBarHeight + maxWidth * 4f / 3f
@@ -154,19 +178,20 @@ fun CameraScreen(engine: CameraEngine) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (panel == Panel.LOOKS && !video) LooksStrip(engine)
+                if (panel == Panel.LOOKS && !video) LooksStrip(engine) { live }
                 if (panel == Panel.APERTURE && ui.mode == Mode.PORTRAIT) ApertureSlider(engine)
                 if (ui.pro) {
                     ProSliderPanel(engine, proControl)
                     ProChips(engine, proControl) { proControl = if (proControl == it) null else it }
                 }
                 TelephotoAction(engine)
+                NightHint(engine) { changeMode(Mode.NIGHT) }
                 ZoomControl(engine, rot)
             }
             Spacer(Modifier.height(spare / 2))
             Column(
                 Modifier.onSizeChanged { controlsHeight = with(density) { it.height.toDp() } }.padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 ModeSelector(engine, ::changeMode)
@@ -177,11 +202,15 @@ fun CameraScreen(engine: CameraEngine) {
 
         if (showSettings) SettingsSheet(engine) { showSettings = false }
     }
+    }
 }
+
+private const val LIVE_W = 114
+private const val LIVE_H = 150
 
 /** Keeps the controls readable over a bright video preview. */
 private val VideoScrim = Brush.verticalGradient(
-    0f to Color.Transparent, 0.4f to Color.Black.copy(alpha = 0.5f), 1f to Color.Black.copy(alpha = 0.8f),
+    0f to Color.Transparent, 0.4f to Ink.copy(alpha = 0.5f), 1f to Ink.copy(alpha = 0.85f),
 )
 private val NoScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
 

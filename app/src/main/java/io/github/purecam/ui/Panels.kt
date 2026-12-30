@@ -6,15 +6,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -32,53 +45,61 @@ import kotlin.math.roundToInt
 
 private val APERTURES = listOf(1.4f, 2f, 2.8f, 4f, 5.6f, 8f, 11f, 16f)
 
+/** What the camera sees right now, in every look at once. */
 @Composable
-fun LooksStrip(engine: CameraEngine) {
+fun LooksStrip(engine: CameraEngine, live: () -> ImageBitmap?) {
     val ui = engine.ui
-    Panel {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val haptic = LocalHapticFeedback.current
+    val list = rememberLazyListState(Look.entries.indexOf(ui.look).coerceAtLeast(1) - 1)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).glass(RoundedCornerShape(24.dp))) {
+        LazyRow(state = list, contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Look.entries) { look ->
-                val selected = look == ui.look
-                Column(
-                    Modifier.width(64.dp).selectable(selected = selected) { engine.setLook(look) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    LookSwatch(look, selected)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        look.title, color = if (selected) Amber else Color.White, style = TinyStyle,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    )
+                LookCard(look, look == ui.look, live) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    engine.setLook(look)
                 }
             }
         }
     }
 }
 
-/** A small sample image (sky, skin, foliage) rendered through the look's colour matrix. */
 @Composable
-private fun LookSwatch(look: Look, selected: Boolean) {
-    val brush = remember(look) {
-        val m = look.matrix()?.array
-        val samples = listOf(Color(0xFF5B8FD6), Color(0xFFE2A27E), Color(0xFF4F8A3C), Color(0xFF2B2B2B))
-        Brush.verticalGradient(
-            samples.map { c ->
-                if (m == null) return@map c
-                val r = c.red * 255
-                val g = c.green * 255
-                val b = c.blue * 255
-                fun ch(o: Int) = ((m[o] * r + m[o + 1] * g + m[o + 2] * b + m[o + 4]) / 255f).coerceIn(0f, 1f)
-                Color(ch(0), ch(5), ch(10))
-            },
-        )
-    }
+private fun LookCard(look: Look, selected: Boolean, live: () -> ImageBitmap?, onClick: () -> Unit) {
+    val accent = LocalAccent.current
+    val shape = RoundedCornerShape(16.dp)
+    val filter = remember(look) { look.matrix()?.let { ColorFilter.colorMatrix(ColorMatrix(it.array.copyOf())) } }
+    val lifted = animateFloatAsState(if (selected) 1f else 0.94f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "look")
     Box(
         Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(brush)
-            .border(2.dp, if (selected) Amber else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
-    )
+            .size(76.dp, 100.dp)
+            .graphicsLayer { scaleX = lifted.value; scaleY = lifted.value }
+            .clip(shape)
+            .background(Surface3)
+            .border(if (selected) 2.5.dp else 1.dp, if (selected) accent.brush else GlassEdge, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            // read while drawing: a new viewfinder frame only redraws the cards
+            val img = live()
+            if (img != null) {
+                val s = maxOf(size.width / img.width, size.height / img.height)
+                val w = (img.width * s).roundToInt()
+                val h = (img.height * s).roundToInt()
+                drawImage(
+                    img, dstOffset = IntOffset(((size.width - w) / 2).roundToInt(), ((size.height - h) / 2).roundToInt()),
+                    dstSize = IntSize(w, h), colorFilter = filter,
+                )
+            } else {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF5B8FD6), Color(0xFFE2A27E), Color(0xFF4F8A3C))), colorFilter = filter)
+            }
+            drawRect(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Ink.copy(alpha = 0.85f)))
+        }
+        Text(
+            look.title, Modifier.padding(horizontal = 6.dp, vertical = 8.dp), color = if (selected) accent.main else Color.White,
+            style = TinyStyle, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable

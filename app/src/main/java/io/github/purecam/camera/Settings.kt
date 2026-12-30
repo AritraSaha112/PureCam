@@ -5,7 +5,7 @@ import android.content.Context
 enum class Flash { OFF, AUTO, ON, TORCH }
 
 enum class Mode(val label: String) {
-    VIDEO("VIDEO"), PHOTO("PHOTO"), PORTRAIT("PORTRAIT"), PRO("PRO");
+    NIGHT("Night"), VIDEO("Video"), PHOTO("Photo"), PORTRAIT("Portrait"), PRO("Pro");
 
     val video: Boolean get() = this == VIDEO
 }
@@ -14,6 +14,7 @@ enum class VideoProfile(val short: String, val title: String, val detail: String
     STANDARD("STD", "Standard", "Stabilised, clean, ready to share."),
     NATURAL("NAT", "Natural", "Processing off: no noise reduction or sharpening."),
     LOG("LOG", "PureLog", "Flat log curve for grading. Apply the PureLog LUT when editing."),
+    HDR("HDR", "HDR 10-bit", "Brighter highlights and smoother colour (HLG, HEVC)."),
 }
 
 enum class Codec(val title: String, val detail: String) {
@@ -36,6 +37,9 @@ class Settings(context: Context) {
     var clean: Boolean
         get() = bool("clean", true)
         set(v) = put("clean", v)
+    var hdr: Boolean
+        get() = bool("hdr", true)
+        set(v) = put("hdr", v)
     var grid: Boolean
         get() = bool("grid", true)
         set(v) = put("grid", v)

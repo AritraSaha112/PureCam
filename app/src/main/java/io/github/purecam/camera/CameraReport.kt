@@ -4,6 +4,7 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.graphics.ImageFormat
 import android.os.Build
 import java.util.Locale
 
@@ -31,7 +32,8 @@ object CameraReport {
         sb.appendLine("Build: ${Build.DISPLAY}")
         val listed = runCatching { cm.cameraIdList.toList() }.getOrElse { emptyList() }
         sb.appendLine("Public camera IDs: $listed")
-        sb.appendLine("Clean photos: ${if (ui.clean) "on" else "off"}; last shot: ${ui.lastMerge}")
+        sb.appendLine("Clean photos: ${if (ui.clean) "on" else "off"}, HDR: ${if (ui.hdr) "on" else "off"}; last shot: ${ui.lastMerge}")
+        sb.appendLine("Graphics chip: ${GpuFinisher.problem ?: "ready"}; app memory limit: ${Runtime.getRuntime().maxMemory() shr 20} MB")
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching { cm.concurrentCameraIds.map { it.sorted() } }.getOrNull()?.let { sb.appendLine("Concurrent sets: $it") }
         }
@@ -94,6 +96,11 @@ object CameraReport {
                 "active ${active?.width()}x${active?.height()}, zoom-ratio $zoom, max digital zoom $digital",
         )
         sb.appendLine("$indent   capabilities: ${caps?.joinToString(", ")}")
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val largest = listOf("YUV" to ImageFormat.YUV_420_888, "RAW" to ImageFormat.RAW_SENSOR).joinToString { (name, f) ->
+            name + " " + (runCatching { map?.getOutputSizes(f) }.getOrNull()?.maxByOrNull { it.width.toLong() * it.height } ?: "none")
+        }
+        sb.appendLine("$indent   largest $largest; ISO ${ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)}, exposure ${ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)} ns")
         if (Build.VERSION.SDK_INT >= 28 && ch.physicalCameraIds.isNotEmpty()) sb.appendLine("$indent   sub-cameras: ${ch.physicalCameraIds}")
     }
 }
