@@ -20,6 +20,8 @@ Optional RAW (DNG) keeps the untouched sensor data.
 ### Clean photos (multi-frame merge)
 On by default (Settings › Clean photos). You only need to hold still while the frames are taken; merging continues afterwards, with zoom, focus and modes usable. PureCam takes 6 to 8 quick frames, aligns them and averages them, which cuts random grain by up to √8 ≈ 2.8× without smearing detail. Areas that moved use a single frame, so there are no ghosts, and are cleaned with an edge-preserving filter instead. Flash photos use one frame. Turn it off to get the original single-frame, unprocessed result. RAW files are always one untouched frame.
 
+**Focus and brightness:** tap the picture to focus, then drag up or down (along the sun slider) to make it brighter or darker, also in video. Tap somewhere else to start again at normal brightness.
+
 ### Portrait
 Person-aware background blur (ML Kit selfie segmentation, runs on the phone). The aperture control (ƒ1.4 to ƒ16) sets the blur strength. Works on every lens, and the 3× telephoto gives the most flattering compression. The blur is computed after you take the photo.
 
