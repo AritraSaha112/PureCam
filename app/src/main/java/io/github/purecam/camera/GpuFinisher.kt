@@ -29,12 +29,15 @@ object GpuFinisher {
 
     /**
      * A driver can crash the whole app, which no exception handler catches. [dir] holds a marker while the
-     * graphics chip is at work; one left over from last time means it must not be used again.
+     * graphics chip is at work. One left over from last time is a strike (the app may also just have been
+     * closed at that moment); after two strikes the graphics chip isn't used again.
      */
     fun guard(dir: File) {
-        val m = File(dir, "gpu_busy")
-        marker = m
-        if (m.exists()) problem = "crashed before"
+        val busy = File(dir, "gpu_busy")
+        val strikes = File(dir, "gpu_strikes")
+        marker = busy
+        if (busy.exists()) runCatching { strikes.appendText("x"); busy.delete() }
+        if (strikes.length() >= 2) problem = "it crashed the app twice"
     }
 
     /** False if nothing usable was produced. Rows are delivered in order on the calling thread. */
