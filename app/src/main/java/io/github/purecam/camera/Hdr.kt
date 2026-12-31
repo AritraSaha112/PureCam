@@ -198,7 +198,8 @@ class Hdr private constructor(
                     var ok = true
                     for (j in gj * CELL until (gj + 1) * CELL) for (i in gi * CELL until (gi + 1) * CELL) {
                         val p = j * m.w + i
-                        if (m.y[p] > 0.85f * Curve.WHITE || s.y[p] == Merged.NONE) ok = false
+                        // one burnt-out colour is enough to make a pixel darker than it should be
+                        if (s.y[p] == Merged.NONE || (i and 1 == 0 && j and 1 == 0 && top(m, i / 2, j / 2) > 0.9f * Curve.WHITE)) ok = false
                         a += m.curve.light(m.y[p].toFloat())
                         b += s.curve.light(s.y[p].toFloat())
                     }
