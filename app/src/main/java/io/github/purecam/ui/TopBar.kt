@@ -65,6 +65,7 @@ fun TopBar(
     apertureOpen: Boolean,
     onAperture: () -> Unit,
     onVideoReopen: () -> Unit,
+    onSky: () -> Unit,
 ) {
     val ui = engine.ui
     Box(
@@ -73,6 +74,10 @@ fun TopBar(
     ) {
         if (ui.recording) {
             RecordingTime(ui.recordStart)
+            return@Box
+        }
+        if (ui.mode == Mode.ASTRO) {
+            AstroTopBar(engine, rot, onSky, onSettings)
             return@Box
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

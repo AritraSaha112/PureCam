@@ -1,0 +1,6 @@
+app/src/main/assets/deepsky.csv is a selection from OpenNGC by Mattia Verga
+https://github.com/mattiaverga/OpenNGC
+Licence: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+https://creativecommons.org/licenses/by-sa/4.0/
+Changes: objects a phone can't record were left out, magnitudes and sizes of some large nebulae were added
+(see tools/make_catalogue.py). The adapted file is under the same licence.

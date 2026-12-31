@@ -5,10 +5,12 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import io.github.purecam.camera.Look
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -201,6 +203,69 @@ class EmulatorTest : Harness() {
         val again = colours(takePhoto())
         for (k in on.indices) assertEquals("second RAW photo differs", off[k], again[k], 8f)
         tapDesc("RAW on")
+    }
+
+    /** A run takes, saves and counts its frames, can be stopped, and hands the camera back. */
+    @Test fun astroRun() {
+        val a = engine.astro
+        mode("Astro")
+        waitFor("astro camera") { ui.mode.label == "Astro" && ui.ready }
+        SystemClock.sleep(1500)
+        onMain { a.plan(seconds = 0.1f, iso = 400, frames = 4, keepRaw = true); a.kind = io.github.purecam.astro.FrameKind.DARK }
+        val files = rawCount()
+        engineShutter()
+        waitFor("run started", 10_000) { a.running }
+        waitFor("run finished", 240_000) { !a.running }
+        note("astro darks: ${a.report}")
+        assertEquals("frames taken", 4, a.taken)
+        assertEquals("darks averaged", 4, a.stacked)
+        waitFor("DNG files") { rawCount() == files + 4 }
+
+        // this scene has no stars: nothing to stack, but the run must end cleanly and say so
+        onMain { a.kind = io.github.purecam.astro.FrameKind.LIGHT; a.plan(frames = 3) }
+        engineShutter()
+        waitFor("run started", 10_000) { a.running }
+        waitFor("run finished", 240_000) { !a.running }
+        note("astro lights: ${a.report} / ${a.note}")
+        assertEquals("frames taken", 3, a.taken)
+
+        onMain { engine.startAstro(test = true) }
+        waitFor("test frame", 120_000) { !a.running && a.taken == 1 }
+        note("astro test: ${a.report} / ${a.note}")
+
+        onMain { a.picture = null; a.plan(seconds = 1f, frames = 100) }
+        engineShutter()
+        waitFor("a few frames", 60_000) { a.taken >= 1 }
+        engineShutter()
+        waitFor("stopped early", 60_000) { !a.running }
+        note("astro stopped after ${a.taken}: ${a.note}")
+        assertTrue("stopped early", a.taken < 60)
+
+        onMain { a.picture = null }
+        mode("Photo")
+        waitFor("photo camera") { ui.mode.label == "Photo" && ui.ready }
+        takePhoto()
+    }
+
+    private fun engineShutter() = onMain { engine.shutter() }
+
+    /** The list of targets for a place, and a choice from it. */
+    @Test fun tonightsSky() {
+        val a = engine.astro
+        mode("Astro")
+        waitFor("astro") { ui.mode.label == "Astro" }
+        onMain { a.place(22.9, 88.5); a.darkness(4) }
+        tapDesc("Tonight's sky")
+        assertNotNull("night", device.wait(Until.findObject(By.textContains("New moon")), 20_000))
+        assertNotNull("ratings", device.wait(Until.findObject(By.text("Easy")), 20_000))
+        shot("astro_sky")
+        device.findObject(By.text("Easy")).click()
+        waitFor("target chosen") { a.target != null }
+        SystemClock.sleep(1500)
+        shot("astro_target")
+        note("astro target ${a.target?.title}: ${a.frames} x ${a.seconds} s")
+        onMain { a.target = null }
+        mode("Photo")
     }
 
     /** A zoomed photo must show exactly the middle of an unzoomed one, in the same colours. */

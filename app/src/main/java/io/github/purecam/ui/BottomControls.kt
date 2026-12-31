@@ -18,6 +18,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cached
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -99,9 +102,15 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
     val selected = ui.mode
     // While frames are being taken the row says so instead; it keeps its place either way
     val holdStill = ui.capturing && !ui.processing && ui.clean && !ui.mode.video
-    val hidden = ui.recording || holdStill
-    val haptic = LocalHapticFeedback.current
+    val hidden = ui.recording || holdStill || engine.astro.running
     val spots = remember { mutableStateMapOf<Mode, Pair<Float, Float>>() } // left edge and width
+    val scroll = rememberScrollState()
+    // on narrow screens, or with large text, the row scrolls to the chosen mode
+    LaunchedEffect(selected, spots[selected] != null, scroll.maxValue) {
+        val s = spots[selected] ?: return@LaunchedEffect
+        if (scroll.maxValue in 1 until Int.MAX_VALUE) scroll.animateScrollTo((s.first + s.second / 2 - scroll.viewportSize / 2f).toInt().coerceIn(0, scroll.maxValue))
+    }
+    val haptic = LocalHapticFeedback.current
     val target = spots[selected]
     val glide = spring<Float>(dampingRatio = 0.8f, stiffness = 500f)
     val left = animateFloatAsState(target?.first ?: 0f, glide, label = "pillLeft")
@@ -115,6 +124,7 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
                 // not drawn rather than transparent: screen readers don't notice when transparent things come back
                 .then(if (hidden) Modifier.clearAndSetSemantics { }.drawWithContent { } else Modifier)
                 .glass()
+                .horizontalScroll(scroll)
                 .padding(horizontal = 5.dp)
                 .drawBehind {
                     if (width.value <= 0f) return@drawBehind
@@ -142,7 +152,7 @@ fun ModeSelector(engine: CameraEngine, onSelect: (Mode) -> Unit) {
                             if (!sel) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(m)
                         }
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(m.label, color = color, style = LabelStyle, maxLines = 1, softWrap = false)
@@ -165,7 +175,7 @@ fun ShutterRow(engine: CameraEngine, rot: () -> Float, onFlip: () -> Unit) {
     ) {
         LastCapture(engine, rot)
         ShutterButton(engine, rot)
-        val canFlip = ui.lenses.any { it.front } && ui.lenses.any { !it.front } && !ui.recording
+        val canFlip = ui.lenses.any { it.front } && ui.lenses.any { !it.front } && !ui.recording && ui.mode != Mode.ASTRO
         var turns by remember { mutableIntStateOf(0) }
         val spin = animateFloatAsState(turns * -180f, spring(dampingRatio = 0.7f, stiffness = 200f), label = "flip")
         Box(
@@ -233,18 +243,22 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
     val pressed by interaction.collectIsPressedAsState()
     val press = animateFloatAsState(if (pressed) 0.88f else 1f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "press")
     val video = ui.mode.video
-    val busy = ui.capturing || ui.processing
+    val astro = engine.astro
+    val rolling = ui.recording || (astro.running && !astro.testing)
+    val busy = ui.capturing || ui.processing || astro.stopping || (astro.running && astro.testing)
     val enabled = video || !ui.capturing // a press while the camera is switching is remembered
-    val inner by animateDpAsState(if (ui.recording) 32.dp else 64.dp, spring(dampingRatio = 0.7f, stiffness = 500f), label = "inner")
-    val corner by animateDpAsState(if (ui.recording) 9.dp else 32.dp, tween(200), label = "corner")
+    val inner by animateDpAsState(if (rolling) 32.dp else 64.dp, spring(dampingRatio = 0.7f, stiffness = 500f), label = "inner")
+    val corner by animateDpAsState(if (rolling) 9.dp else 32.dp, tween(200), label = "corner")
     val fill by animateColorAsState(if (video) RecordRed else Color.White, tween(250), label = "fill")
     val accent = LocalAccent.current
     val main = animateColorAsState(accent.main, tween(300), label = "ringMain")
     val second = animateColorAsState(accent.second, tween(300), label = "ringSecond")
-    val progress = animateFloatAsState(if (ui.capturing && !ui.processing) ui.shotProgress else 0f, tween(120), label = "progress")
+    val progress = animateFloatAsState(if ((ui.capturing && !ui.processing) || astro.running) ui.shotProgress else 0f, tween(120), label = "progress")
     val name = when {
         ui.recording -> "Stop recording"
         video -> "Start recording"
+        astro.running -> "Stop the run"
+        ui.mode == Mode.ASTRO -> "Start the run"
         busy -> "Processing photo"
         else -> "Take photo"
     }
@@ -253,7 +267,7 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
             val w = 4.5.dp.toPx()
             val ring = Brush.sweepGradient(listOf(main.value, second.value, main.value))
             val stroke = Stroke(w, cap = StrokeCap.Round)
-            drawCircle(ring, radius = (size.minDimension - w) / 2, style = stroke, alpha = if (busy) 0.25f else 1f)
+            drawCircle(ring, radius = (size.minDimension - w) / 2, style = stroke, alpha = if (busy || astro.running) 0.25f else 1f)
             if (progress.value > 0f) drawArc(
                 ring, -90f, 360f * progress.value, false, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), style = stroke,
             )
@@ -276,7 +290,8 @@ private fun ShutterButton(engine: CameraEngine, rot: () -> Float) {
             ) {
                 val icon = when {
                     video || busy -> null
-                    ui.timer > 0 -> Icons.Rounded.Timer
+                    ui.timer > 0 && ui.mode != Mode.ASTRO -> Icons.Rounded.Timer
+                    ui.mode == Mode.ASTRO -> if (rolling) null else Icons.Rounded.AutoAwesome
                     ui.mode == Mode.NIGHT -> Icons.Rounded.DarkMode
                     else -> null
                 }

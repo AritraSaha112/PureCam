@@ -30,6 +30,7 @@ class Accent(val main: Color, val second: Color) {
     val brush: Brush get() = Brush.linearGradient(listOf(main, second))
 }
 
+private val Astro = Accent(Color(0xFF63CDF6), Color(0xFFB3B6FF))
 private val Night = Accent(Color(0xFFB3B6FF), Color(0xFF89C3FF))
 private val Video = Accent(Color(0xFFFFA194), Color(0xFFFFA565))
 private val Photo = Accent(Color(0xFF15DBBE), Color(0xFF7ED682))
@@ -37,6 +38,7 @@ private val Portrait = Accent(Color(0xFFFF98C7), Color(0xFFE99DF5))
 private val Pro = Accent(Color(0xFFE8B53B), Color(0xFFFFA751))
 
 fun accentOf(mode: Mode) = when (mode) {
+    Mode.ASTRO -> Astro
     Mode.NIGHT -> Night
     Mode.VIDEO -> Video
     Mode.PHOTO -> Photo
