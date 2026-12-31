@@ -1,5 +1,6 @@
 package io.github.purecam.camera
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -74,7 +75,13 @@ class Hdr private constructor(
             Rows.run(seen.size) { f, t -> for (p in f until t) seen[p] = brighten[dark.y[p].toInt().coerceIn(0, Curve.WHITE)] }
             val motion = Align.motion(Align.pyramid(base.w, base.h, gray(base.y)), Align.pyramid(base.w, base.h, seen))
             val short = move(dark, motion)
-            val k = ratio(base, short, nominal) ?: return null
+            val k = ratio(base, short, nominal)
+            // Phones can brighten a dark picture on their own, differently in every corner. Its light can't be
+            // compared with the normal one then, and mixing them gives wrong colours, grey patches and noise.
+            if (abs(ln(k / nominal)) > ln(1.3f)) { why = String.format(Locale.US, "dark frames came out x%.1f instead of x%.1f", k, nominal); return null }
+            val agree = agreement(base, short, k)
+            if (agree < 0.75f) { why = "dark frames match only ${(agree * 100).toInt()}%"; return null }
+            why = null
 
             // Local brightness, on a coarse grid
             val gw = (base.w + CELL - 1) / CELL
@@ -173,8 +180,41 @@ class Hdr private constructor(
             return Merged(w, d.h, y, u, v, n, d.sigmaY, d.sigmaC, d.curve)
         }
 
+        /** Why the darker frames were not used, for the report; null if they were usable. */
+        @Volatile var why: String? = null
+            private set
+
+        /**
+         * Share of the picture where the darker frames, made [k] times brighter, show the same light as the normal ones.
+         * Looks at whole blocks, so noise doesn't count; 1 if there is too little to compare.
+         */
+        private fun agreement(m: Merged, s: Merged, k: Float): Float {
+            val n = Rows.map(m.h / CELL) { from, to ->
+                var all = 0
+                var good = 0
+                for (gj in from until to) for (gi in 0 until m.w / CELL) {
+                    var a = 0f
+                    var b = 0f
+                    var ok = true
+                    for (j in gj * CELL until (gj + 1) * CELL) for (i in gi * CELL until (gi + 1) * CELL) {
+                        val p = j * m.w + i
+                        if (m.y[p] > 0.85f * Curve.WHITE || s.y[p] == Merged.NONE) ok = false
+                        a += m.curve.light(m.y[p].toFloat())
+                        b += s.curve.light(s.y[p].toFloat())
+                    }
+                    // mid tones only: in the dark parts of the darker frames there is nothing but noise
+                    if (!ok || a < 0.08f * CELL * CELL) continue
+                    all++
+                    if (abs(ln(b * k / a)) < 0.4f * LN2) good++
+                }
+                intArrayOf(all, good)
+            }
+            val all = n.sumOf { it[0] }
+            return if (all < 40) 1f else n.sumOf { it[1] } / all.toFloat()
+        }
+
         /** Measured exposure ratio, from mid-bright areas both pictures show well. */
-        private fun ratio(m: Merged, s: Merged, nominal: Float): Float? {
+        private fun ratio(m: Merged, s: Merged, nominal: Float): Float {
             val hist = IntArray(400)
             var n = 0
             for (j in 0 until m.h step 6) for (i in 0 until m.w step 6) {
@@ -188,9 +228,7 @@ class Hdr private constructor(
             if (n < 200) return nominal
             var c = 0
             val mid = hist.indexOfFirst { c += it; c >= n / 2 }
-            val k = 2f.pow((mid + 0.5f) / 50)
-            // far off: the frames were not exposed as asked, or show something else
-            return if (abs(ln(k / nominal)) < ln(2.2f)) k else null
+            return 2f.pow((mid + 0.5f) / 50)
         }
 
         private fun box(s: FloatArray, w: Int, h: Int, r: Int): FloatArray {

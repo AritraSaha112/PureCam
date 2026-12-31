@@ -166,6 +166,48 @@ class PhotoPipelineTest {
         assertTrue("window still brighter than the room", minOf(a, b) > ((px[72][20] shr 8) and 255) + 40)
     }
 
+    /** The phone brightens dark pictures by itself, more on one side than on the other. */
+    @Test fun darkFramesThePhoneBrightenedAreRefused() {
+        fun scene(exposure: Float, help: (Int) -> Float) = YuvFrame(w, h).apply {
+            for (j in 0 until h) for (i in 0 until w) {
+                val light = if (j < h / 3) 4f else if ((i / 8 + j / 8) and 1 == 0) 0.3f else 0.45f
+                y[j * w + i] = Curve.SRGB.fromLight(light * exposure * help(i)).toShort()
+            }
+            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+        }
+        val base = FrameMerger(scene(1f) { 1f }).result()
+        fun dark(help: (Int) -> Float) = Hdr.combine(base, FrameMerger(scene(1 / 8f, help)).result(), 8f)
+        assertNotNull("honest dark frames are used", dark { 1f })
+        assertNull("brightened everywhere", dark { 2f })
+        assertNotNull(Hdr.why)
+        assertNull("brightened on one side", dark { i -> if (i < w * 0.55f) 1f else 2.2f })
+    }
+
+    // ---------------------------------------------------------------- digital zoom
+
+    @Test fun zoomRegionIsTheMiddle() {
+        for (z in listOf(1f, 1.2f, 2f, 4.4f, 10f)) for ((a, b) in listOf(4000 to 3000, 4032 to 3024, 3264 to 2448)) {
+            val r = Region.of(a, b, z)
+            assertEquals("width at $z", a / z, r.iw.toFloat(), 2f)
+            assertEquals("centre x at $z", a / 2f, r.x + r.left + r.iw / 2f, 2f)
+            assertEquals("centre y at $z", b / 2f, r.y + r.top + r.ih / 2f, 2f)
+            assertTrue(r.x >= 0 && r.y >= 0 && r.x + r.w <= a && r.y + r.h <= b)
+            assertTrue(r.left + r.iw <= r.w && r.top + r.ih <= r.h)
+            for (even in listOf(r.x, r.y, r.w, r.h)) assertEquals(0, even and 1)
+        }
+    }
+
+    @Test fun enlargingKeepsPositionsAndAddsNoRims() {
+        val sw = 100
+        val src = IntArray(sw * 80) { i -> val g = if (i % sw < 50) 40 else 200; (255 shl 24) or (g shl 16) or (g shl 8) or g }
+        val r = Region(0, 0, sw, 80, 10, 10, 80, 60)
+        val out = IntArray(240 * 180)
+        Enlarge.draw(src, sw, r, 240, 180) { y0, rows, px -> System.arraycopy(px, 0, out, y0 * 240, rows * 240) }
+        val row = out.copyOfRange(90 * 240, 91 * 240).map { it and 255 }
+        assertEquals("edge stays in place", 120, row.indexOfFirst { it > 120 })
+        assertTrue("no bright or dark rim: ${row.min()} ${row.max()}", row.min() == 40 && row.max() == 200)
+    }
+
     @Test fun nothingChangesWithoutBurntHighlights() {
         val base = FrameMerger(flat(120)).result()
         assertTrue(Hdr.burnt(base) < Hdr.WORTH_IT)
