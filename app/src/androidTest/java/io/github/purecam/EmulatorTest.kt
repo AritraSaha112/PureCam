@@ -3,6 +3,7 @@ package io.github.purecam
 import android.media.MediaMetadataRetriever
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import io.github.purecam.camera.Look
 import org.junit.After
@@ -200,6 +201,44 @@ class EmulatorTest : Harness() {
         val again = colours(takePhoto())
         for (k in on.indices) assertEquals("second RAW photo differs", off[k], again[k], 8f)
         tapDesc("RAW on")
+    }
+
+    /** A zoomed photo must show exactly the middle of an unzoomed one, in the same colours. */
+    @Test fun digitalZoomShowsTheMiddle() {
+        takePhoto()
+        val wide = gridOf(takePhoto(), 1f)
+        val before = ui.zoom
+        device.waitForIdle()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { engine.dragZoom(before * 3f) }
+        SystemClock.sleep(1500)
+        if (ui.zoom < before * 2.9f) { note("this emulator camera zooms only to ${ui.zoom}"); return }
+        val uri = takePhoto()
+        val near = gridOf(uri, 1f)
+        val middle = gridOf(lastWide!!, 3f)
+        val off = near.indices.map { kotlin.math.abs(near[it] - middle[it]) }.average()
+        val wrong = near.indices.map { kotlin.math.abs(near[it] - wide[it]) }.average()
+        note("zoom 3x against the middle of 1x: difference $off (against the whole picture: $wrong); size ${decode(uri)}")
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { engine.dragZoom(before) }
+        assertTrue("merged at sensor size: ${ui.lastMerge}", "sensor pixels" in ui.lastMerge)
+        assertTrue("zoomed photo shows something else: $off", off < 14)
+    }
+
+    private var lastWide: android.net.Uri? = null
+
+    /** Average brightness of 12 × 12 blocks of the middle 1/[zoom] of a photo. */
+    private fun gridOf(uri: android.net.Uri, zoom: Float): List<Float> {
+        if (zoom == 1f && lastWide == null) lastWide = uri
+        val b = context.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }
+        val w = b.width / zoom
+        val h = b.height / zoom
+        return List(144) { k ->
+            var s = 0f
+            for (j in 0 until 6) for (i in 0 until 6) {
+                val p = b.getPixel(((b.width - w) / 2 + w * (k % 12 + (i + .5f) / 6) / 12).toInt(), ((b.height - h) / 2 + h * (k / 12 + (j + .5f) / 6) / 12).toInt())
+                s += (((p shr 16) and 255) + ((p shr 8) and 255) * 2 + (p and 255)) / 144f
+            }
+            s
+        }
     }
 
     /** Mean red, green, blue and mean colourfulness of a photo. */

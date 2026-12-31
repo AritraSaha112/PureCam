@@ -22,8 +22,10 @@ On by default (Settings › Clean photos). Hold still while the ring round the s
 
 1. **Burst.** 6 to 8 normal frames (up to 15 in Night), then two frames three stops darker.
 2. **Merge.** Frames are aligned tile by tile and averaged, which cuts random grain by up to √N without smearing detail. Areas that moved use a single frame, so there are no ghosts.
-3. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. Needs a lens with manual exposure; can be switched off. Not used in Pro.
+3. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. If the phone brightened the darker frames by itself, their light can't be compared with the normal ones, and they are left out. Needs a lens with manual exposure; can be switched off. Not used in Pro.
 4. **Finish on the graphics chip.** Clean-up, light sharpening, tone and colour run in OpenGL ES 3 shaders. If the driver fails or draws nonsense, the processor does the same arithmetic instead.
+
+**Digital zoom** is done by PureCam: it reads the whole sensor, merges only the zoomed part at the sensor's own size (4 frames more from 2×) and enlarges the finished picture up to 3×. Letting the phone enlarge each frame first turns noise into blotches.
 
 Flash photos use one frame. RAW files saved alongside (Settings) are always one untouched frame, taken as a shot of its own, so the JPEG is the same with RAW on or off.
 

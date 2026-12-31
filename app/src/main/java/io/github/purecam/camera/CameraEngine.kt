@@ -1389,12 +1389,18 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
         // How the frames are exposed; null = the phone's automatic exposure, held still
         val steady = pick(l.chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION), CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) != null
+        // Digital zoom: the whole sensor is read, and the zoomed part is merged at the sensor's own size and enlarged
+        // last. The phone would enlarge every frame first, which turns fine noise into blotches.
+        val zoomed = requestValue(l)
+        val ownZoom = if (merging && yr != null && !useRaw && !testRaw && zoomed > 1.1f && l.physicalId == null &&
+            !(l.zoomRatio != null && isLogical(l))) zoomed else 1f
         val nightExposure = if (night && merging && caps.manualSensor) ShotPlan.night(metered, caps.isoRange, caps.expRange, steady, zoomNow) else null
         val exposure = nightExposure ?: if (manual) Exposure(ui.iso ?: lastIso, (ui.exposure ?: lastExposure).coerceIn(caps.expRange)) else metered
         val count = when {
             !merging -> 1
             nightExposure != null -> ShotPlan.nightFrames(nightExposure)
-            else -> BurstPhoto.frameCount(exposure.iso, exposure.ns)
+            // a small part is quick to merge, and enlarged noise shows more
+            else -> BurstPhoto.frameCount(exposure.iso, exposure.ns) + if (ownZoom >= 1.9f && exposure.ns <= 20_000_000L) 4 else 0
         }
         val dark = if (ui.hdr && count > 1 && ui.mode != Mode.PRO && caps.manualSensor && BurstPhoto.enoughMemory(reader.width, reader.height, highlights = true)) {
             ShotPlan.dark(exposure, caps.isoRange, caps.expRange)
@@ -1403,7 +1409,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
         val portrait = ui.mode == Mode.PORTRAIT
         val aperture = if (portrait) ui.aperture else null
-        val previewSoft = if (useRaw) 1f else softNow.takeIf { softMatches(l) }
+        val previewSoft = if (useRaw || ownZoom > 1f) 1f else softNow.takeIf { softMatches(l) }
         val rotation = sensorRotation(l)
         val time = Date()
         val precapture = flash && !manual
@@ -1433,6 +1439,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 b.addTarget(reader.surface)
                 if (i == 0 && !sideAlone) side?.let { b.addTarget(it.surface) }
                 applyCommon(b, still = true)
+                if (ownZoom > 1f) b.set(CaptureRequest.SCALER_CROP_REGION, cropRect(l, 1f))
                 b.set(CaptureRequest.JPEG_ORIENTATION, 0) // rotated later, together with the look
                 if (total > 1) untouched(b, l, look, lockExposure = !manual)
                 if (useRaw || testRaw) {
@@ -1490,7 +1497,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val t0 = SystemClock.elapsedRealtime()
             val framesTaken = CompletableDeferred<Unit>()
             val name = "PURE_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(time)
-            val job = Burst(l, name, rotation, if (useRaw) rr else null, if (useRaw) gain else null, yr != null, count, dark?.second, testRaw)
+            val job = Burst(l, name, rotation, if (useRaw) rr else null, if (useRaw) gain else null, yr != null, count, dark?.second, testRaw, ownZoom)
             val merged = scope.async(Dispatchers.Default) {
                 try {
                     var got = 0
@@ -1508,7 +1515,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     val burnt = Hdr.burnt(base)
                     val hdr = job.highlights(base, burnt)
                     // Unsharpened sensor data is always a little soft: Natural gets a light touch, the other looks more
-                    val (bmp, gpu) = BurstPhoto.finish(Finish(base, hdr, luma = 1f, sharpen = if (look.natural) 0.3f else 0.6f))
+                    val (bmp, gpu) = BurstPhoto.finish(Finish(base, hdr, luma = 1f, sharpen = if (ownZoom > 1f) 0.5f else if (look.natural) 0.3f else 0.6f))
+                        .let { (b, gpu) -> (job.region?.let { r -> BurstPhoto.enlarge(b, r, job.crop) } ?: b) to gpu }
                     val result = withTimeoutOrNull(2_000) { firstResult.await() }
                     result?.let { noteColours(l, it) }
                     val soft = previewSoft ?: result?.let { ignoredZoom(requests[0], it, l) } ?: 1f
@@ -1519,13 +1527,14 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                     val highlights = when {
                         hdr != null -> String.format(Locale.US, "HDR +%.1f stops (x%.1f)", hdr.range, hdr.k)
                         dark == null -> "no HDR frames"
+                        burnt > Hdr.WORTH_IT && Hdr.why != null -> "HDR refused (${Hdr.why})"
                         else -> String.format(Locale.US, "HDR not needed (%.1f%% white)", burnt * 100)
                     }
                     val info = String.format(
                         Locale.US, "%s%s, %d of %d frames (%s), %.1f used per pixel, ISO %d, %.1f ms, frame noise %.1f, local noise up to %.1fx, %s, finished on %s, %.1f s",
                         look.title, if (night) " at night" else "", job.kept, count, job.source, job.used, exposure.iso, exposure.ns / 1e6, job.grain, job.uneven, highlights,
                         if (gpu) "GPU" else "CPU (${GpuFinisher.problem})", (SystemClock.elapsedRealtime() - t0) / 1000f,
-                    )
+                    ) + (job.region?.let { String.format(Locale.US, ", zoom %.1fx from %d x %d sensor pixels", job.crop, it.iw, it.ih) } ?: "")
                     Log.i("PureCam", "Photo: $info")
                     main.post { ui.lastMerge = info }
                     res.jpeg
@@ -1589,8 +1598,30 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     private inner class Burst(
         private val l: Lens, private val name: String, private val rotation: Int, private val dng: ImageReader?,
         private val rawGain: FloatArray?, private val yuv: Boolean, private val count: Int, private var darkRatio: Float?,
-        private val remember: Boolean,
+        private val remember: Boolean, private val ownZoom: Float,
     ) {
+        /** The part of the full sensor picture this photo shows, and its magnification; null = the frames show it already. */
+        var region: Region? = null
+            private set
+        var crop = 1f
+            private set
+        private var shown = 0f
+        private var otherView = false
+
+        /** Every frame says how much of the sensor it shows; that decides what is cut out, not what was asked for. */
+        private fun findRegion(img: Image, res: TotalCaptureResult?) {
+            val active = l.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val got = res?.get(CaptureResult.SCALER_CROP_REGION)
+            var applied = if (active != null && got != null && got.width() > 0) active.width().toFloat() / got.width() else if (shown > 0f) shown else 1f
+            if (got != null && Build.VERSION.SDK_INT >= 30) res.get(CaptureResult.CONTROL_ZOOM_RATIO)?.let { applied *= it }
+            if (shown == 0f) {
+                shown = applied
+                crop = max(1f, ownZoom / applied)
+                if (crop > 1.03f) region = Region.of(img.width, img.height, crop)
+            }
+            otherView = abs(applied / shown - 1f) > 0.02f
+        }
+
         val source = if (rawGain != null) "RAW" else if (yuv) "YUV" else "JPEG"
         /** Colours of the first frame on a coarse grid. */
         @Volatile var firstPatches: Array<FloatArray>? = null
@@ -1616,6 +1647,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         suspend fun read(img: Image, results: Results): YuvFrame = try {
             val res = results.of(img)
             light = if (res == null) 0.0 else (res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0).toDouble() * (res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L)
+            if (ownZoom > 1f) findRegion(img, res)
             if (rawGain == null) plain(img).also { if (remember && seen == 0) firstPatches = RawDeveloper.patches(it) }
             else {
                 if (seen == 0 && dng != null && res != null) saveRaw(name, l, res, img, rotation)
@@ -1628,7 +1660,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
 
         private fun plain(img: Image): YuvFrame {
-            if (yuv) return BurstPhoto.fromImage(img)
+            if (yuv) return BurstPhoto.fromImage(img, region)
             val buf = img.planes[0].buffer
             return BurstPhoto.fromJpeg(ByteArray(buf.remaining()).also { buf.get(it) })
         }
@@ -1642,6 +1674,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 else -> ShotPlan.Kind.DARK
             }
             seen++
+            if (otherView) return // the phone was still changing its zoom
             if (kind == ShotPlan.Kind.NORMAL) {
                 kept++
                 add(frame)

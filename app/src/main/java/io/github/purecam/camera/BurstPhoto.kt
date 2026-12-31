@@ -30,18 +30,21 @@ object BurstPhoto {
         return min(byIso, byTime)
     }
 
-    fun fromImage(img: Image): YuvFrame {
-        val f = YuvFrame(img.width and 1.inv(), img.height and 1.inv())
+    /** Copies the picture, or only the part [r] of it. */
+    fun fromImage(img: Image, r: Region? = null): YuvFrame {
+        val f = if (r == null) YuvFrame(img.width and 1.inv(), img.height and 1.inv()) else YuvFrame(r.w, r.h)
+        val x = r?.x ?: 0
+        val y = r?.y ?: 0
         val p = img.planes
-        copyPlane(p[0].buffer, p[0].rowStride, p[0].pixelStride, f.w, f.h, f.y)
-        copyPlane(p[1].buffer, p[1].rowStride, p[1].pixelStride, f.cw, f.ch, f.u)
-        copyPlane(p[2].buffer, p[2].rowStride, p[2].pixelStride, f.cw, f.ch, f.v)
+        copyPlane(p[0].buffer, p[0].rowStride, p[0].pixelStride, x, y, f.w, f.h, f.y)
+        copyPlane(p[1].buffer, p[1].rowStride, p[1].pixelStride, x / 2, y / 2, f.cw, f.ch, f.u)
+        copyPlane(p[2].buffer, p[2].rowStride, p[2].pixelStride, x / 2, y / 2, f.cw, f.ch, f.v)
         return f
     }
 
-    private fun copyPlane(src: ByteBuffer, rowStride: Int, pixelStride: Int, w: Int, h: Int, out: ShortArray) {
+    private fun copyPlane(src: ByteBuffer, rowStride: Int, pixelStride: Int, x: Int, y: Int, w: Int, h: Int, out: ShortArray) {
         val buf = src.duplicate()
-        val base = buf.position()
+        val base = buf.position() + y * rowStride + x * pixelStride
         val row = ByteArray((w - 1) * pixelStride + 1)
         for (j in 0 until h) {
             buf.position(base + j * rowStride)
@@ -89,6 +92,19 @@ object BurstPhoto {
         val gpu = GpuFinisher.render(f, sink)
         if (!gpu) CpuFinisher.render(f, sink)
         return bmp to gpu
+    }
+
+    /** Cuts the zoomed part out of a finished picture and enlarges it. Recycles [b]. */
+    fun enlarge(b: Bitmap, r: Region, zoom: Float): Bitmap {
+        val src = IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }
+        val w = b.width
+        b.recycle()
+        val s = Enlarge.scale(zoom)
+        val out = Bitmap.createBitmap((r.iw * s).roundToInt(), (r.ih * s).roundToInt(), Bitmap.Config.ARGB_8888)
+        Enlarge.draw(src, w, r, out.width, out.height) { y0, rows, px ->
+            synchronized(out) { out.setPixels(px, 0, out.width, 0, y0, out.width, rows) }
+        }
+        return out
     }
 
     fun writeExif(to: ExifInterface, r: CaptureResult, ch: CameraCharacteristics, time: Date) {
