@@ -6,7 +6,7 @@ import android.os.Build
 enum class Flash { OFF, AUTO, ON, TORCH }
 
 enum class Mode(val label: String) {
-    NIGHT("Night"), VIDEO("Video"), PHOTO("Photo"), PORTRAIT("Portrait"), PRO("Pro");
+    ASTRO("Astro"), NIGHT("Night"), VIDEO("Video"), PHOTO("Photo"), PORTRAIT("Portrait"), PRO("Pro");
 
     val video: Boolean get() = this == VIDEO
 }

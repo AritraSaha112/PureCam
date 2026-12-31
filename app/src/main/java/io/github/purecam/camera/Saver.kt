@@ -14,17 +14,17 @@ import java.io.OutputStream
 object Saver {
     private const val DIR = "DCIM/PureCam"
 
-    private fun pending(name: String, mime: String) = ContentValues().apply {
+    private fun pending(name: String, mime: String, dir: String = DIR) = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, name)
         put(MediaStore.MediaColumns.MIME_TYPE, mime)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, DIR)
+        put(MediaStore.MediaColumns.RELATIVE_PATH, dir)
         put(MediaStore.MediaColumns.DATE_TAKEN, System.currentTimeMillis())
         put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
 
-    private fun write(ctx: Context, name: String, mime: String, body: (OutputStream) -> Unit): Uri {
+    private fun write(ctx: Context, name: String, mime: String, dir: String = DIR, body: (OutputStream) -> Unit): Uri {
         val r = ctx.contentResolver
-        val uri = r.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, pending(name, mime)) ?: error("Could not create the photo file")
+        val uri = r.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, pending(name, mime, dir)) ?: error("Could not create the photo file")
         try {
             r.openOutputStream(uri)?.use(body) ?: error("Could not write the photo")
             publish(ctx, uri)
@@ -35,11 +35,12 @@ object Saver {
         return uri
     }
 
-    fun saveJpeg(ctx: Context, name: String, bytes: ByteArray): Uri =
-        write(ctx, "$name.jpg", "image/jpeg") { it.write(bytes) }
+    /** [folder]: inside DCIM/PureCam. */
+    fun saveJpeg(ctx: Context, name: String, bytes: ByteArray, folder: String = ""): Uri =
+        write(ctx, "$name.jpg", "image/jpeg", DIR + folder) { it.write(bytes) }
 
-    fun saveDng(ctx: Context, name: String, body: (OutputStream) -> Unit): Uri =
-        write(ctx, "$name.dng", "image/x-adobe-dng", body)
+    fun saveDng(ctx: Context, name: String, folder: String = "", body: (OutputStream) -> Unit): Uri =
+        write(ctx, "$name.dng", "image/x-adobe-dng", DIR + folder, body)
 
     /** Creates a pending video entry; call [publish] when recording finished, or [discard]. */
     fun createVideo(ctx: Context, name: String): Pair<Uri, ParcelFileDescriptor> {

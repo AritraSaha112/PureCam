@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
@@ -32,6 +33,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -52,7 +55,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import io.github.purecam.astro.AstroState
+import io.github.purecam.astro.Calibrate
+import io.github.purecam.astro.Dark
+import io.github.purecam.astro.FrameKind
+import io.github.purecam.astro.SkyMap
+import io.github.purecam.astro.Stack
+import io.github.purecam.astro.StarField
+import io.github.purecam.astro.StarFinder
+import io.github.purecam.astro.Tracker
+import io.github.purecam.astro.formatSeconds
+import io.github.purecam.astro.formatSpan
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,7 +84,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.io.FileDescriptor
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -199,6 +218,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         load(MediaActionSound.STOP_VIDEO_RECORDING)
     }
     val ui = CamUi()
+    val astro = AstroState(app)
 
     @Volatile private var texture: SurfaceTexture? = null
     @Volatile private var resumed = false
@@ -320,6 +340,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun onPause() {
         resumed = false
         cancelCountdown()
+        stopAstro()
         early?.cancel()
         clearFocus()
         scope.launch { mutex.withLock { closeLocked() } }
@@ -410,6 +431,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun pinch(factor: Float) = dragZoom(zoomModel.zoom * factor)
 
     fun dragZoom(target: Float) {
+        if (ui.mode == Mode.ASTRO) return
         stopAnimation()
         ui.zoomActivity = SystemClock.uptimeMillis()
         applyZoom(zoomModel.drag(target, ui.recording))
@@ -434,7 +456,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     // ------------------------------------------------------------------ modes & settings
 
     fun setMode(m: Mode) {
-        if (m == ui.mode || ui.recording) return
+        if (m == ui.mode || ui.recording || astro.running) return
+        val astroChange = m == Mode.ASTRO || ui.mode == Mode.ASTRO
+        val sky = if (m == Mode.ASTRO) astroLens() else null
+        if (m == Mode.ASTRO && sky == null) { toast("Astro needs RAW, which this phone doesn't offer to apps"); return }
         cancelCountdown()
         stopAnimation()
         val videoChange = m.video != ui.mode.video
@@ -442,9 +467,10 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         ui.mode = m
         if (m != Mode.PRO) resetManual()
         zoomModel.setLenses(ui.lenses.map(::spec))
-        syncZoom()
+        if (sky != null) { ui.lens = sky; zoomModel.select(spec(sky)) }
+        syncZoom(remember = sky == null)
         clearFocus()
-        if (videoChange || ui.lens?.key != before) reopen() else requestPreview()
+        if (videoChange || astroChange || ui.lens?.key != before) reopen() else requestPreview()
     }
 
     fun setFlash(f: Flash) { ui.flash = f; prefs.flash = f; requestPreview() }
@@ -485,6 +511,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
     /** Tap-to-focus/meter. nx, ny are 0..1 positions on the (portrait) preview. */
     fun tapFocus(nx: Float, ny: Float) {
+        if (ui.mode == Mode.ASTRO) return // stars are too faint for autofocus
         if (ui.lens == null) return
         ui.focusPoint = Offset(nx, ny)
         ui.focusLocked = false
@@ -548,6 +575,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     fun shutter() {
         if (!ui.ready) { shutterWhenReady(); return }
         if (ui.mode.video) { toggleRecording(); return }
+        if (ui.mode == Mode.ASTRO) { if (astro.running) stopAstro() else startAstro(); return }
         if (!ui.ready || !shotBusy.compareAndSet(false, true)) return
         afResetJob?.cancel() // focus and brightness must last until the photo is taken; the time restarts after it
         val t = ui.timer
@@ -583,7 +611,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
     }
 
     /** Full text report of every camera the phone exposes, for troubleshooting lens detection. */
-    fun diagnostics(): String = CameraReport.build(app, ui, rawStatus())
+    fun diagnostics(): String = CameraReport.build(app, ui, rawStatus() + "\nAstro: " + astro.report)
 
     private fun isLogical(l: Lens): Boolean =
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in
@@ -747,7 +775,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         val caps = capsOf(l)
         // RAW is wired up whenever this camera offers it, so it works whichever zoom button opened it
         val rawOffered = caps.raw || ui.lenses.any { it.openId == l.openId && it.physicalId == l.physicalId && capsOf(it).raw }
-        val rawWanted = ui.raw && ui.mode != Mode.PORTRAIT && rawOffered
+        val astroMode = ui.mode == Mode.ASTRO
+        val rawWanted = (ui.raw || astroMode) && ui.mode != Mode.PORTRAIT && rawOffered
         val video = ui.mode.video
         val outputs = mutableListOf<Surface>()
         // Photo outputs to try, best first. Each entry builds its readers and returns their surfaces.
@@ -783,7 +812,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             }
             val raw = {
                 val rs = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width.toLong() * it.height }
-                ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, if (ui.clean) MAX_RAW + 2 else 2).also { rawReader = it }.surface
+                ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, if (ui.clean || astroMode) MAX_RAW + 2 else 2).also { rawReader = it }.surface
             }
             // Full-size YUV frames are the best input for merging; otherwise JPEG frames are used
             val yuvSize = map.getOutputSizes(ImageFormat.YUV_420_888)?.takeIf { it.isNotEmpty() }?.let { pick43(it) }
@@ -792,6 +821,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val yuv = {
                 ImageReader.newInstance(yuvSize!!.width, yuvSize.height, ImageFormat.YUV_420_888, MAX_BURST + 2).also { yuvReader = it }.surface
             }
+            if (astroMode && rawWanted) photoPlans += { listOf(raw()) }
             if (rawWanted) {
                 if (yuvOk) photoPlans += { listOf(yuv(), raw()) }
                 photoPlans += { listOf(jpeg(), raw()) }
@@ -1027,7 +1057,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
         // ---- Focus
         val afModes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
-        val manualFocus = if (ui.mode == Mode.PRO) ui.focus else null
+        val manualFocus = if (ui.mode == Mode.PRO) ui.focus else if (ui.mode == Mode.ASTRO) astro.focus else null
         val region = afRegion
         when {
             manualFocus != null && caps.minFocus > 0f -> {
@@ -1054,7 +1084,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             fpsRange(ch, videoFps)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             if (region != null && (ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
         } else {
-            val flash = if (caps.flash && ui.mode != Mode.NIGHT) ui.flash else Flash.OFF
+            val flash = if (caps.flash && ui.mode != Mode.NIGHT && ui.mode != Mode.ASTRO) ui.flash else Flash.OFF
             if (manualExposureActive(caps)) {
                 val exp = (ui.exposure ?: lastExposure).coerceIn(caps.expRange)
                 b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -1306,6 +1336,341 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             runCatching { jr.setOnImageAvailableListener(null, null) }
             runCatching { rr?.setOnImageAvailableListener(null, null) }
             if (usesFlash) startPreviewLocked()
+        }
+    }
+
+    // ------------------------------------------------------------------ astrophotography
+
+    @Volatile private var astroStop = false
+
+    /** The main lens gathers the most light; it has to offer RAW. */
+    private fun astroLens(): Lens? {
+        val able = ui.photoLenses.filter { it.key !in ui.blocked && capsOf(it).let { c -> c.raw && c.manualSensor } }
+        return able.filter { !it.front }.minByOrNull { abs(it.ratio - 1f) } ?: able.firstOrNull()
+    }
+
+    fun setAstroFocus(v: Float) { astro.plan(focus = v); requestPreview() }
+
+    fun stopAstro() {
+        if (!astro.running || astroStop) return
+        astroStop = true
+        main.post { astro.stopping = true }
+        // a long exposure would otherwise hold the camera for up to half a minute
+        handler.post { runCatching { session?.abortCaptures() } }
+    }
+
+    /** Takes the planned frames, or one trial frame that is only shown. */
+    fun startAstro(test: Boolean = false) {
+        if (!ui.ready || ui.mode != Mode.ASTRO || !shotBusy.compareAndSet(false, true)) return
+        astroStop = false
+        astro.running = true; astro.stopping = false; astro.testing = test
+        astro.taken = 0; astro.stacked = 0; astro.skipped = 0; astro.stars = 0; astro.starWidth = 0f; astro.realSeconds = 0f
+        astro.note = if (test) "Taking a test frame" else "Letting the phone settle"
+        astro.picture = null; astro.closeUp = null
+        astro.startedAt = SystemClock.elapsedRealtime()
+        shotJob = scope.launch {
+            try {
+                // the tap on the button still shakes the tripod
+                if (!test) for (i in 0 until 20) if (!astroStop) delay(100)
+                astroRun(test)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e("PureCam", "Astro run failed", e)
+                toast(if (e is OutOfMemoryError) "Not enough memory to stack. The RAW files are saved." else "The run stopped: ${e.message}")
+            } finally {
+                shotBusy.set(false)
+                main.post { astro.running = false; astro.stopping = false; ui.shotProgress = 0f }
+            }
+        }
+    }
+
+    private class SkyShot(val image: Image, val result: TotalCaptureResult, val index: Int)
+
+    private suspend fun astroRun(test: Boolean) = coroutineScope {
+        val kind = if (test) FrameKind.LIGHT else astro.kind
+        val total = if (test) 1 else astro.frames
+        val keep = !test && (astro.keepRaw || kind == FrameKind.BIAS || kind == FrameKind.FLAT)
+        val asked = (astro.seconds * 1e9).toLong()
+        val now = System.currentTimeMillis()
+        val target = astro.target
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
+        val folder = "/Astro/" + stamp + (target?.let { "_" + it.id.replace(" ", "") } ?: "")
+        val room = Semaphore(ASTRO_IMAGES)
+        val shots = Channel<SkyShot>(Channel.UNLIMITED)
+        val rotation: Int
+        val worker: Deferred<AstroWork>
+
+        mutex.withLock {
+            val l = openLens ?: error("the camera was closed")
+            val dev = device ?: error("the camera was closed")
+            val s = session ?: error("the camera was closed")
+            val reader = rawReader ?: error("this lens gives no RAW frames")
+            val caps = capsOf(l)
+            rotation = sensorRotation(l)
+            if (keep) {
+                val need = total * reader.width.toLong() * reader.height * 2
+                val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+                if (free < need + 500_000_000L) error("RAW files need ${need / 1_000_000_000 + 1} GB, but only ${free / 1_000_000_000} GB are free")
+            }
+            val iso = (if (kind == FrameKind.FLAT) lastIso else astro.iso).coerceIn(caps.isoRange)
+            val exposure = when (kind) {
+                FrameKind.BIAS -> caps.expRange.first
+                FrameKind.FLAT -> lastExposure
+                // asked for even if it is beyond what the phone admits to: Samsung phones take longer exposures than they tell apps
+                else -> asked
+            }
+            val work = AstroWork(l, reader.width, reader.height, kind, test, exposure, iso, rotation)
+            worker = async(Dispatchers.Default) {
+                for (shot in shots) {
+                    try {
+                        // the file first: whatever happens to the stack, the frame is safe
+                        if (keep) saveSkyFrame(shot, l, folder + "/" + kind.folder, rotation)
+                        try { work.take(shot.image, shot.result, shot.index) } catch (e: OutOfMemoryError) { work.giveUp() }
+                    } finally {
+                        shot.image.close()
+                        room.release()
+                    }
+                }
+                work
+            }
+            val incoming = Channel<Image>(Channel.UNLIMITED)
+            while (true) (reader.acquireNextImage() ?: break).close()
+            reader.setOnImageAvailableListener({ r -> runCatching { r.acquireNextImage() }.getOrNull()?.let { incoming.trySend(it) } }, handler)
+            runCatching { s.stopRepeating() }
+            var failures = 0
+            try {
+                for (i in 0 until total) {
+                    room.acquire()
+                    if (astroStop || !resumed) { room.release(); break }
+                    val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                    b.addTarget(reader.surface)
+                    applyCommon(b, still = true)
+                    b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                    b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+                    b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure)
+                    b.set(CaptureRequest.SENSOR_FRAME_DURATION, exposure)
+                    b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                    // on a tripod the stabiliser only wanders
+                    if (CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF in (l.chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: intArrayOf()))
+                        b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                    val done = CompletableDeferred<TotalCaptureResult?>()
+                    val began = SystemClock.elapsedRealtime()
+                    s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) { done.complete(result) }
+                        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) { done.complete(null) }
+                        override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) { done.complete(null) }
+                    }, handler)
+                    val limit = exposure / 1_000_000 * 2 + 15_000
+                    val result = withTimeoutOrNull(limit) { done.await() }
+                    val image = if (result != null) withTimeoutOrNull(10_000) { incoming.receive() } else null
+                    if (result == null || image == null) {
+                        room.release()
+                        if (astroStop || !resumed) break
+                        if (++failures >= 3) { toast("The camera stopped delivering frames. What was taken is kept."); break }
+                        continue
+                    }
+                    failures = 0
+                    if (i == 0 && (kind == FrameKind.LIGHT || kind == FrameKind.DARK)) {
+                        // some phones report what was asked for and not what they did; the clock doesn't
+                        val took = (SystemClock.elapsedRealtime() - began) * 1_000_000L
+                        val real = min(result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: exposure, took)
+                        work.exposure = real
+                        main.post { astro.realSeconds = real / 1e9f }
+                        if (real < exposure * 0.6) toast("This phone gave PureCam only ${formatSeconds(real / 1e9f)} per frame instead of ${formatSeconds(exposure / 1e9f)}. More frames make up for part of it.")
+                    }
+                    shots.send(SkyShot(image, result, i))
+                    main.post { astro.taken = i + 1; ui.shotProgress = (i + 1f) / total }
+                }
+            } finally {
+                shots.close()
+                reader.setOnImageAvailableListener(null, null)
+                while (true) (incoming.tryReceive().getOrNull() ?: break).close()
+                startPreviewLocked()
+            }
+        }
+        val work = worker.await()
+        main.post { astro.note = "Finishing" }
+        val outcome = withContext(Dispatchers.Default) { work.finish() }
+        outcome.bitmap?.let { b ->
+            val jpeg = withContext(Dispatchers.Default) {
+                val m = Matrix().apply { postRotate(rotation.toFloat()) }
+                val turned = if (rotation == 0) b else Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true).also { b.recycle() }
+                ByteArrayOutputStream().also { turned.compress(Bitmap.CompressFormat.JPEG, 97, it); turned.recycle() }.toByteArray()
+            }
+            val name = "ASTRO_$stamp" + (target?.let { "_" + it.id.replace(" ", "") } ?: "")
+            val uri = withContext(Dispatchers.IO) { Saver.saveJpeg(app, name, jpeg, folder) }
+            val thumb = withContext(Dispatchers.IO) { Saver.thumbnail(app, uri) }
+            main.post { ui.lastUri = uri; ui.lastIsVideo = false; if (thumb != null) ui.thumb = thumb }
+        }
+        main.post { astro.note = outcome.text; astro.report = outcome.report }
+        Log.i("PureCam", "Astro: ${outcome.report}")
+        if (!test) toast(outcome.text)
+    }
+
+    private fun saveSkyFrame(shot: SkyShot, l: Lens, folder: String, rotation: Int) {
+        Saver.saveDng(app, String.format(Locale.US, "%s_%04d", folder.substringAfterLast('/'), shot.index + 1), folder) { out ->
+            DngCreator(l.chars, shot.result).use { dng ->
+                dng.setOrientation(exifOrientation(rotation))
+                dng.writeImage(out, shot.image)
+            }
+        }
+    }
+
+    private class Outcome(val bitmap: Bitmap?, val text: String, val report: String)
+
+    /** Does the counting, aligning and stacking of one run, one frame at a time. */
+    private inner class AstroWork(
+        private val l: Lens, private val w: Int, private val h: Int, private val kind: FrameKind, private val test: Boolean,
+        @Volatile var exposure: Long, private val iso: Int, private val rotation: Int,
+    ) {
+        private var colour = RawSource.colours(l.chars)
+        private var dark: Dark? = null
+        private var darkSum: IntArray? = null
+        private var darkCount = 0
+        private var first: StarField? = null
+        private var tracker: Tracker? = null
+        private var stack: Stack? = null
+        private var seen = 0
+        private var cloudy = 0
+        private var shaken = 0
+        private var lost = 0
+        private var lastDrawn = 0L
+        private var slowest = 0L
+        private val step = if (Runtime.getRuntime().maxMemory() >= 440_000_000L && w.toLong() * h <= 13_000_000L) 1 else 2
+
+        private fun darkFile() = File(app.filesDir, "dark_${w}x${h}_${exposure / 100_000_000}_$iso.bin")
+
+        private fun samples(img: Image): ShortArray {
+            val out = ShortArray(w * h)
+            val rows = RawSource.rows(img)
+            val line = ShortArray(w)
+            for (j in 0 until h) { rows.read(j, line); System.arraycopy(line, 0, out, j * w, w) }
+            return out
+        }
+
+        fun take(img: Image, res: TotalCaptureResult, index: Int) {
+            val colour = colour ?: return
+            if (kind == FrameKind.BIAS || kind == FrameKind.FLAT) return
+            val t0 = SystemClock.elapsedRealtime()
+            val raw = samples(img)
+            if (kind == FrameKind.DARK) {
+                val sum = darkSum ?: IntArray(w * h).also { darkSum = it }
+                Rows.run(h) { from, to -> for (p in from * w until to * w) sum[p] += raw[p].toInt() and 0xffff }
+                darkCount++
+                main.post { astro.stacked = darkCount }
+                return
+            }
+            if (seen++ == 0 && !test) dark = readDark()
+            val black = RawSource.black(l.chars, res)
+            val white = RawSource.white(l.chars, res)
+            val m = Calibrate.run(raw, w, h, colour, black, white, dark)
+            val field = StarFinder.find(m)
+            main.post { astro.stars = field.stars.size; astro.starWidth = field.width }
+            val ref = first
+            val map: SkyMap
+            if (ref == null) {
+                if (field.stars.size < 8 && !test) { lost++; say("No stars yet: check the focus, the lens cap and the clouds"); return }
+                first = field
+                tracker = Tracker(field, w, h)
+                stack = Stack(w, h, step, colour)
+                map = SkyMap.none(w, h)
+            } else {
+                if (field.stars.size < ref.stars.size * 0.35f) { cloudy++; say("Frame ${index + 1} left out: clouds"); return }
+                if (field.width > ref.width * 1.6f + 0.5f) { shaken++; say("Frame ${index + 1} left out: blurred"); return }
+                map = tracker!!.follow(field, index)?.map ?: run { lost++; say("Frame ${index + 1} left out: stars don't match"); return }
+            }
+            val s = stack!!
+            s.add(m, map, field.noise / 2)
+            slowest = max(slowest, SystemClock.elapsedRealtime() - t0)
+            val n = s.frames
+            val showNow = n <= 3 || SystemClock.elapsedRealtime() - lastDrawn > 4_000
+            val picture = if (showNow) draw(s, first!!, max(1, s.outW / 1000)) else null
+            val near = if (test) closeUp(s, field) else null
+            if (showNow) lastDrawn = SystemClock.elapsedRealtime()
+            main.post {
+                astro.stacked = n
+                if (picture != null) astro.picture = picture
+                if (near != null) astro.closeUp = near
+                astro.note = ""
+            }
+        }
+
+        /** Too little memory to stack: the RAW files go on being saved. */
+        fun giveUp() {
+            stack = null; darkSum = null; tracker = null; dark = null
+            colour = null
+            say("Not enough memory to stack here. Saving RAW files only.")
+        }
+
+        private fun say(text: String) {
+            val n = cloudy + shaken + lost
+            main.post { astro.skipped = n; astro.note = text }
+        }
+
+        private fun bitmap(d: Stack.Developed): Bitmap {
+            val b = Bitmap.createBitmap(d.w, d.h, Bitmap.Config.ARGB_8888)
+            d.draw { y0, rows, px -> synchronized(b) { b.setPixels(px, 0, d.w, 0, y0, d.w, rows) } }
+            return b
+        }
+
+        /** Upright for the screen, which stays in portrait. */
+        private fun draw(s: Stack, f: StarField, every: Int): Bitmap {
+            val b = bitmap(s.develop(f.stars, every))
+            val turn = l.chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            return Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(turn.toFloat()) }, false)
+        }
+
+        private fun closeUp(s: Stack, f: StarField): Bitmap? {
+            val star = f.stars.firstOrNull { abs(it.x - w / 2) < w * 0.35f && abs(it.y - h / 2) < h * 0.35f } ?: return null
+            val d = s.develop(f.stars, 1)
+            val b = bitmap(d)
+            val r = 24
+            val x = ((star.x + 0.5f) / s.step).toInt().coerceIn(r, b.width - r)
+            val y = ((star.y + 0.5f) / s.step).toInt().coerceIn(r, b.height - r)
+            return Bitmap.createBitmap(b, x - r, y - r, 2 * r, 2 * r).copy(Bitmap.Config.ARGB_8888, false).also { b.recycle() }
+        }
+
+        private fun readDark(): Dark? = runCatching {
+            val f = darkFile()
+            if (!f.exists()) return null
+            val bytes = ByteBuffer.wrap(f.readBytes())
+            val scale = bytes.getInt()
+            Dark(w, h, scale, ShortArray(w * h).also { bytes.asShortBuffer().get(it) })
+        }.getOrNull()
+
+        private fun writeDark(): Boolean = runCatching {
+            val sum = darkSum ?: return false
+            val white = l.chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023
+            val scale = (65_000 / white).coerceIn(1, 8)
+            val out = ByteBuffer.allocate(4 + w * h * 2)
+            out.putInt(scale)
+            out.asShortBuffer().put(ShortArray(w * h) { ((sum[it].toLong() * scale + darkCount / 2) / darkCount).toInt().toShort() })
+            darkFile().writeBytes(out.array())
+            true
+        }.getOrDefault(false)
+
+        fun finish(): Outcome {
+            val left = listOfNotNull(
+                "$cloudy cloudy".takeIf { cloudy > 0 }, "$shaken blurred".takeIf { shaken > 0 }, "$lost without matching stars".takeIf { lost > 0 },
+            ).joinToString(", ")
+            val base = "${kind.label}, asked ${formatSeconds(astro.seconds)}, got ${formatSeconds(exposure / 1e9f)}, ISO $iso, ${astro.taken} frames taken"
+            if (kind == FrameKind.DARK) {
+                if (darkCount == 0) return Outcome(null, "No darks taken", base)
+                val ok = writeDark()
+                return Outcome(null, if (ok) "$darkCount darks saved. They are used for every run at ${formatSeconds(exposure / 1e9f)} and ISO $iso." else "The darks could not be saved", "$base, dark frame saved: $ok")
+            }
+            if (kind != FrameKind.LIGHT) return Outcome(null, "${astro.taken} ${kind.label.lowercase()} saved", base)
+            val s = stack ?: return Outcome(null, if (astro.taken == 0) "Nothing taken" else "No stars found, so nothing was stacked", "$base, no stars")
+            val details = String.format(
+                Locale.US, "%s, %d stacked at 1/%d size, %s left out, %d stars, star width %.1f px, darks %s, %.3f%% of light rejected, slowest frame %d ms",
+                base, s.frames, s.step, left.ifEmpty { "none" }, first!!.stars.size, first!!.width, if (dark != null) "used" else "none", s.rejected * 100, slowest,
+            )
+            if (test) {
+                val f = first!!
+                return Outcome(null, if (f.stars.isEmpty()) "No stars found. Check the focus and that the lens is free." else String.format(Locale.US, "%d stars, %.1f pixels wide. Smaller is sharper.", f.stars.size, f.width), details)
+            }
+            return Outcome(bitmap(s.develop(first!!.stars)), "${s.frames} frames stacked, ${formatSpan(s.frames * exposure / 1e9f)} of light" + if (left.isEmpty()) "" else ". Left out: $left", details)
         }
     }
 
@@ -2035,6 +2400,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         /** Most processed and RAW frames the camera may be busy with at once. */
         const val MAX_BURST = 8
         const val MAX_RAW = 6
+        /** RAW frames of an Astro run that may wait to be stacked. */
+        const val ASTRO_IMAGES = 4
         /**
          * Photos are not made from RAW frames. On the S21 FE the colour matrix and vignetting map that come with
          * them are not usable, which gave washed-out photos with dark corners, and [RawDeveloper.compare] only

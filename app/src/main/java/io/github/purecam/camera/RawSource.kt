@@ -10,15 +10,27 @@ import java.nio.ByteOrder
 /** Reads RAW camera images and the colour data that comes with them. */
 object RawSource {
 
+    /** Colours of the 2×2 filter cell, row by row: 0 red, 1 green, 2 blue. Null for unusual sensors. */
+    fun colours(ch: CameraCharacteristics): IntArray? = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
+        CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> intArrayOf(0, 1, 1, 2)
+        CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> intArrayOf(1, 0, 2, 1)
+        CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> intArrayOf(1, 2, 0, 1)
+        CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> intArrayOf(2, 1, 1, 0)
+        else -> null
+    }
+
+    fun black(ch: CameraCharacteristics, r: CaptureResult): FloatArray {
+        val pattern = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+        return r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }?.copyOf()
+            ?: FloatArray(4) { pattern?.getOffsetForIndex(it and 1, it shr 1)?.toFloat() ?: 0f }
+    }
+
+    fun white(ch: CameraCharacteristics, r: CaptureResult): Float =
+        (r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+
     /** Null when the phone doesn't supply everything that is needed. */
     fun format(ch: CameraCharacteristics, r: CaptureResult, w: Int, h: Int): RawFormat? {
-        val colour = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
-            CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> intArrayOf(0, 1, 1, 2)
-            CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> intArrayOf(1, 0, 2, 1)
-            CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> intArrayOf(1, 2, 0, 1)
-            CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> intArrayOf(2, 1, 1, 0)
-            else -> return null
-        }
+        val colour = colours(ch) ?: return null
         val pattern = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
         val black = r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }?.copyOf()
             ?: FloatArray(4) { pattern?.getOffsetForIndex(it and 1, it shr 1)?.toFloat() ?: return null }

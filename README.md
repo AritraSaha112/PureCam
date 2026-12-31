@@ -47,6 +47,18 @@ Person-aware background blur (ML Kit selfie segmentation, runs on the phone). Th
 - **PureLog**: a flat log curve through the camera's tone-map, which keeps highlight and shadow detail for grading. Apply `luts/PureLog_to_Rec709.cube` in DaVinci Resolve, Premiere or CapCut, then grade.
 - **All lenses with smooth, animated zooms between them, even while recording.** Video uses the phone's multi-camera zoom system, so the phone hands over between the 0.5×, 1× and 3× modules.
 
+## Astro
+
+For the phone on a tripod under a dark sky.
+
+- **Tonight's sky** lists what can be recorded from where you are: 371 nebulae, galaxies and star clusters from [OpenNGC](https://github.com/mattiaverga/OpenNGC) (CC BY-SA 4.0), with height, direction and best time, darkness and Moon. Positions are computed on the phone and refresh every 30 seconds. The rating compares each object's light with the glow of the sky for this lens; it is an estimate and knows nothing about clouds. PureCam has no internet permission; the position you give it stays on the phone.
+- **Finder**: pick a target and the viewfinder shows which way to turn. Compasses in phones are often off by 5 to 10 degrees.
+- **Runs** of 5 to 1000 RAW frames up to 30 s: lights, darks, bias and flats, in `DCIM/PureCam/Astro/<date>_<target>/`, ready for Siril or DeepSkyStacker.
+- **Stacking on the phone** as frames arrive: hot pixels and darks, sky glow removed from each frame, stars matched (the sky turns, lenses bend lines, tripods get bumped), satellites left out, cloudy and blurred frames skipped, then a stretch that shows faint light.
+- **Test** takes one frame and shows the star width, for focusing.
+
+Samsung tells apps that only short exposures are possible. PureCam asks for the long one anyway and reports what the sensor really did.
+
 ## Zoom
 - **Buttons .5 · 1 · 2 · 3** (as far as your lenses go). The lit one shows the live value, e.g. 2.4×. 1×, 2× and 3× on the main camera switch without reopening it.
 - **Zoom dial:** drag sideways on the buttons, long-press one, or pinch the viewfinder. One logarithmic dial runs across all lenses up to 10×.

@@ -62,6 +62,7 @@ fun CameraScreen(engine: CameraEngine) {
     val scope = rememberCoroutineScope()
     val rotation = animateFloatAsState(ui.rotation.toFloat(), tween(200), label = "iconRotation")
     val rot = remember(rotation) { { rotation.value } }
+    var showSky by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf(Panel.NONE) }
     var proControl by remember { mutableStateOf<ProControl?>(null) }
@@ -95,8 +96,8 @@ fun CameraScreen(engine: CameraEngine) {
     }
 
     fun changeMode(m: Mode) {
-        if (m == ui.mode || ui.recording) return
-        if (m.video != ui.mode.video) transition()
+        if (m == ui.mode || ui.recording || engine.astro.running) return
+        if (m.video != ui.mode.video || m == Mode.ASTRO || ui.mode == Mode.ASTRO) transition()
         panel = Panel.NONE; proControl = null
         engine.setMode(m)
     }
@@ -158,6 +159,8 @@ fun CameraScreen(engine: CameraEngine) {
             modifier = Modifier.align(Alignment.TopCenter).padding(top = if (video) videoTop else topInset + TopBarHeight),
         )
 
+        if (ui.mode == Mode.ASTRO) AstroOverlay(engine, Modifier.align(Alignment.TopCenter).padding(top = topInset + TopBarHeight))
+
         TopBar(
             engine, rot, topInset,
             onSettings = { showSettings = true },
@@ -166,6 +169,7 @@ fun CameraScreen(engine: CameraEngine) {
             apertureOpen = panel == Panel.APERTURE,
             onAperture = { panel = if (panel == Panel.APERTURE) Panel.NONE else Panel.APERTURE },
             onVideoReopen = { transition() },
+            onSky = { showSky = true },
         )
 
         MessagePill(engine, Modifier.align(Alignment.TopCenter).padding(top = topInset + TopBarHeight + 16.dp))
@@ -186,9 +190,12 @@ fun CameraScreen(engine: CameraEngine) {
                     ProSliderPanel(engine, proControl)
                     ProChips(engine, proControl) { proControl = if (proControl == it) null else it }
                 }
-                TelephotoAction(engine)
-                NightHint(engine) { changeMode(Mode.NIGHT) }
-                ZoomControl(engine, rot)
+                if (ui.mode == Mode.ASTRO) AstroControls(engine)
+                else {
+                    TelephotoAction(engine)
+                    NightHint(engine) { changeMode(Mode.NIGHT) }
+                    ZoomControl(engine, rot)
+                }
             }
             Spacer(Modifier.height(spare / 2))
             Column(
@@ -202,6 +209,7 @@ fun CameraScreen(engine: CameraEngine) {
             Spacer(Modifier.height(spare / 2))
         }
 
+        if (showSky) SkySheet(engine) { showSky = false }
         if (showSettings) SettingsSheet(engine) { showSettings = false }
     }
     }

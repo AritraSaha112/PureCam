@@ -184,6 +184,17 @@ class S21LayoutTest : Harness() {
             if (has(By.text(c))) { tapText(c); shot("s21_pro_${c.lowercase()}"); tapText(c) }
         }
         mode("Video"); shot("s21_video_idle")
+        mode("Astro")
+        SystemClock.sleep(1500)
+        shot("s21_astro")
+        tapDesc("Exposure ${io.github.purecam.astro.formatSeconds(engine.astro.seconds)}"); shot("s21_astro_time")
+        tapDesc("${engine.astro.frames} frames"); shot("s21_astro_frames")
+        tapDesc("${engine.astro.frames} frames")
+        tapDesc("Tonight's sky"); SystemClock.sleep(1500); shot("s21_astro_place")
+        onMain { engine.astro.place(22.9, 88.5) }
+        SystemClock.sleep(5000); shot("s21_astro_sky")
+        device.pressBack()
+        SystemClock.sleep(800)
         mode("Photo")
         find(By.desc("Zoom 1×")).longClick()
         shot("s21_longpress_dial")
