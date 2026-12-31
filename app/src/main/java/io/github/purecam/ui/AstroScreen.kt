@@ -138,7 +138,8 @@ fun AstroControls(engine: CameraEngine) {
         }
         Text(
             if (a.kind == FrameKind.LIGHT) "${formatSpan(a.seconds * a.frames)} of light" + if (a.keepRaw) String.format(Locale.US, ", %.1f GB", a.frames * 0.024f) else "" else a.kind.help,
-            Modifier.padding(horizontal = 24.dp), color = Dim, style = CaptionStyle, textAlign = TextAlign.Center,
+            Modifier.padding(horizontal = 24.dp).glass(RoundedCornerShape(16.dp)).padding(horizontal = 12.dp, vertical = 5.dp),
+            color = Color.White, style = CaptionStyle, textAlign = TextAlign.Center,
         )
     }
 }
