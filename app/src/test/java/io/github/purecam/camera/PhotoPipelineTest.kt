@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.min
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -42,7 +43,12 @@ class PhotoPipelineTest {
     @Test fun darkFrameIsThreeStopsDown() {
         val (e, ratio) = ShotPlan.dark(Exposure(100, 10 * ms), iso, ns)!!
         assertEquals(8f, ratio, 0.1f)
-        assertEquals(100, e.iso)
+        assertEquals("gain goes down first, the exposure stays longer", 50, e.iso)
+        // a lamp on 50 Hz mains needs a whole 10 ms pulse
+        val (room, q) = ShotPlan.dark(Exposure(800, 30 * ms), iso, ns)!!
+        assertEquals(10 * ms, room.ns)
+        assertEquals(300, room.iso)
+        assertEquals(8f, q, 0.1f)
         // at the shortest exposure the gain has to go down instead
         val (f, r) = ShotPlan.dark(Exposure(400, 60_000), iso, ns)!!
         assertEquals(50_000L, f.ns)
@@ -166,21 +172,78 @@ class PhotoPipelineTest {
         assertTrue("window still brighter than the room", minOf(a, b) > ((px[72][20] shr 8) and 255) + 40)
     }
 
-    /** The phone brightens dark pictures by itself, more on one side than on the other. */
-    @Test fun darkFramesThePhoneBrightenedAreRefused() {
-        fun scene(exposure: Float, help: (Int) -> Float) = YuvFrame(w, h).apply {
-            for (j in 0 until h) for (i in 0 until w) {
-                val light = if (j < h / 3) 4f else if ((i / 8 + j / 8) and 1 == 0) 0.3f else 0.45f
-                y[j * w + i] = Curve.SRGB.fromLight(light * exposure * help(i)).toShort()
-            }
-            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+    /** A room with a burnt lamp; [help] is what the phone did to the brightness of a picture, by place. */
+    private fun room(exposure: Float, shift: Int = 0, power: Float = 1.3f, help: (Int, Int) -> Float = { _, _ -> 1f }) = YuvFrame(w, h).apply {
+        for (j in 0 until h) for (i in 0 until w) {
+            val x = i + shift
+            val lamp = if (j in h / 5..h / 4 && x in w / 4..w * 3 / 4) power else 0f
+            val glow = 2.2f * kotlin.math.exp(-((j - h * 0.22f) / (h * 0.12f)).let { it * it })
+            val light = lamp + glow + if ((x / 8 + j / 8) and 1 == 0) 0.22f else 0.4f
+            y[j * w + i] = Curve.SRGB.fromLight(light * exposure * help(i, j)).coerceIn(0, Curve.WHITE).toShort()
         }
-        val base = FrameMerger(scene(1f) { 1f }).result()
-        fun dark(help: (Int) -> Float) = Hdr.combine(base, FrameMerger(scene(1 / 8f, help)).result(), 8f)
-        assertNotNull("honest dark frames are used", dark { 1f })
-        assertNull("brightened everywhere", dark { 2f })
+        u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+    }
+
+    /** Whatever the phone or a pulsing lamp does to the darker frames, the light around the lamp comes back, and evenly. */
+    @Test fun lampsDontBloom() {
+        fun finished(dark: YuvFrame, power: Float = 1.3f): IntArray {
+            val base = FrameMerger(room(1f, power = power)).result()
+            val hdr = Hdr.combine(base, FrameMerger(dark).result(), 8f)
+            assertNotNull("dark frames used: ${Hdr.why}", hdr)
+            val out = IntArray(w * h)
+            CpuFinisher.render(Finish(base, hdr, 1f, 0f)) { y0, n, px -> System.arraycopy(px, 0, out, y0 * w, n * w) }
+            return out
+        }
+        fun g(a: IntArray, j: Int) = (w / 3 until w * 2 / 3).map { (a[j * w + it] shr 8) and 255 }.average()
+        val plain = finished(room(1 / 8f))
+        val cases = mapOf(
+            "brightened everywhere" to finished(room(1 / 8f) { _, _ -> 1.9f }),
+            "brightened on one side" to finished(room(1 / 8f) { i, _ -> 1f + 0.9f * i / w }),
+            "lamp pulses" to finished(room(1 / 8f) { _, j -> 1f + 0.4f * kotlin.math.sin(j * 15f / h) }),
+            "hand moved" to finished(room(1 / 8f, shift = 5)),
+        )
+        // well beside the lamp, where the normal frames are pure white
+        val beside = (h * 0.30f).toInt()
+        assertTrue("burnt in the normal frames", room(1f).y[beside * w + w / 2] >= Curve.WHITE - 1)
+        assertTrue("glow isn't white: ${g(plain, beside)}", g(plain, beside) < 245)
+        // so bright that the tube itself is burnt in the dark frames too: the wall beside it still has to come back
+        val glaring = finished(room(1 / 8f, power = 7f) { _, _ -> 1.9f }, 7f)
+        assertTrue("glaring lamp: ${g(glaring, beside)}", g(glaring, beside) < 245)
+        for ((name, a) in cases) for (j in listOf(beside, (h * 0.33f).toInt(), h / 2, h * 3 / 4)) assertEquals("$name, row $j", g(plain, j), g(a, j), 14.0)
+    }
+
+    /** Dark frames that show something else are left out. */
+    @Test fun strangeDarkFramesAreRefused() {
+        val base = FrameMerger(room(1f)).result()
+        val r = Random(4)
+        val other = room(1 / 8f).apply { for (b in 0 until h / 16) for (a in 0 until w / 16) { val f = 0.3f + 2.2f * r.nextFloat(); for (j in 0 until 16) for (i in 0 until 16) { val p = (b * 16 + j) * w + a * 16 + i; y[p] = (y[p] * f).toInt().coerceAtMost(Curve.WHITE).toShort() } } }
+        assertNull(Hdr.combine(base, FrameMerger(other).result(), 8f))
         assertNotNull(Hdr.why)
-        assertNull("brightened on one side", dark { i -> if (i < w * 0.55f) 1f else 2.2f })
+    }
+
+    /** One colour burnt out: if the block's ratio is a little off, the pixel's other colours put it right. */
+    @Test fun restoredColoursKeepTheirHue() {
+        // true light 0.5 0.6 1.3; the dark frames came out 20% too bright
+        val f = Hdr.fit(0.5f, 0.6f, 1f, 0.6f, 0.72f, 1.56f, 0f, 0f, 1f)
+        assertEquals(1.3f, 1.56f * f, 0.05f)
+        // nothing left to compare with: the block's ratio stands
+        assertEquals(1f, Hdr.fit(1f, 1f, 1f, 2f, 2f, 2f, 1f, 1f, 1f), 0.001f)
+    }
+
+    /** Only red is lost in a bright orange: it must come back orange, not pink. */
+    @Test fun orangeStaysOrange() {
+        fun cloth(exposure: Float) = YuvFrame(w, h).apply {
+            val r = Curve.SRGB.fromLight(min(1f, 1.5f * exposure)); val g = Curve.SRGB.fromLight(0.5f * exposure); val b = Curve.SRGB.fromLight(0.06f * exposure)
+            val l = 0.299f * r + 0.587f * g + 0.114f * b
+            y.fill(l.toInt().toShort()); u.fill(((b - l) * 0.564f + 128 * FP).toInt().toShort()); v.fill(((r - l) * 0.713f + 128 * FP).toInt().toShort())
+            for (j in h * 2 / 3 until h) for (i in 0 until w) { y[j * w + i] = Curve.SRGB.fromLight(0.2f * exposure).toInt().toShort(); u[(j / 2) * (w / 2) + i / 2] = (128 * FP).toShort(); v[(j / 2) * (w / 2) + i / 2] = (128 * FP).toShort() }
+        }
+        val base = FrameMerger(cloth(1f)).result()
+        val hdr = Hdr.combine(base, FrameMerger(cloth(1 / 8f)).result(), 8f) ?: return
+        var c = 0
+        CpuFinisher.render(Finish(base, hdr, 1f, 0f)) { y0, n, px -> if (h / 3 in y0 until y0 + n) c = px[(h / 3 - y0) * w + w / 2] }
+        val r = (c shr 16) and 255; val g = (c shr 8) and 255; val b = c and 255
+        assertTrue("orange: $r $g $b", r > g + 50 && g > b + 50)
     }
 
     // ---------------------------------------------------------------- digital zoom

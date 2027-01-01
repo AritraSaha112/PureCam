@@ -13,40 +13,43 @@ class Dark(val w: Int, val h: Int, val scale: Int, val px: ShortArray)
 
 /** Turns sensor values into a [Mosaic]: takes off black (or a dark frame) and repairs single hot pixels. */
 object Calibrate {
-    /** [raw]: sensor values as unsigned shorts, overwritten with the result. */
-    fun run(raw: ShortArray, w: Int, h: Int, colour: IntArray, black: FloatArray, white: Float, dark: Dark?): Mosaic {
+    /** [raw]: sensor values × [scale] as unsigned shorts, overwritten with the result. [repair]: remove single hot pixels. */
+    fun run(raw: ShortArray, w: Int, h: Int, colour: IntArray, black: FloatArray, white: Float, dark: Dark?, scale: Int = 1, repair: Boolean = true): Mosaic {
         val k = Mosaic.FULL / (white - black.min())
         val d = dark?.takeIf { it.w == w && it.h == h }
         Rows.run(h) { from, to ->
             for (j in from until to) for (i in 0 until w) {
                 val p = j * w + i
-                val v = raw[p].toInt() and 0xffff
+                val v = (raw[p].toInt() and 0xffff) / scale.toFloat()
                 val zero = if (d != null) (d.px[p].toInt() and 0xffff) / d.scale.toFloat() else black[(j and 1) * 2 + (i and 1)]
                 // room is left below zero: cutting noise off there would brighten the sky unevenly
                 raw[p] = ((v - zero) * k).toInt().coerceIn(-Mosaic.FULL, 2 * Mosaic.FULL).toShort()
             }
         }
-        hotPixels(raw, w, h)
+        if (repair) hotPixels(raw, w, h)
         return Mosaic(w, h, colour, raw)
     }
 
-    /** A hot pixel stands out from its neighbours of the same colour while the pixels right next to it stay dark; a star lights those too. */
+    /** A hot pixel stands out from its neighbours of the same colour while the pixels right next to it don't; a star lights those too. */
     private fun hotPixels(px: ShortArray, w: Int, h: Int) {
-        val sample = IntArray(4096) { px[((it.toLong() * 7919 * 13) % (w.toLong() * h)).toInt()].toInt() }.also { it.sort() }
-        val s = max(12, sample[2048] - sample[655])
-        val sky = sample[2048]
+        val sample = IntArray(4096) { k ->
+            val p = ((k * 7919L * 13) % (w * (h - 4L))).toInt() + 2 * w
+            abs(px[p] - px[if (p % w < w - 2) p + 2 else p - 2])
+        }.also { it.sort() }
+        val s = max(8f, sample[2048] * 1.05f) // spread of single pixels, whatever the glow of the sky
+        fun around(p: Int) = (px[p - 2] + px[p + 2] + px[p - 2 * w] + px[p + 2 * w]) / 4f
         // rows are repaired from their neighbours, which must still be the original ones: collect first, then write
         val fixes = Rows.map(h) { from, to ->
             val out = ArrayList<Long>()
-            for (j in max(2, from) until min(h - 2, to)) for (i in 2 until w - 2) {
+            for (j in max(3, from) until min(h - 3, to)) for (i in 3 until w - 3) {
                 val p = j * w + i
-                val v = px[p].toInt()
-                if (v < sky + 6 * s) continue
                 val a = px[p - 2].toInt(); val b = px[p + 2].toInt(); val c = px[p - 2 * w].toInt(); val d = px[p + 2 * w].toInt()
                 val high = max(max(a, b), max(c, d))
-                if (v - sky < 3 * (high - sky) + 6 * s) continue
-                val near = (px[p - 1] + px[p + 1] + px[p - w] + px[p + w]) / 4
-                if (near - sky > 0.16f * (v - sky)) continue
+                if (px[p] - high < 5 * s) continue
+                val up = px[p] - (a + b + c + d) / 4f
+                if (high - min(min(a, b), min(c, d)) > 0.35f * up + 4 * s) continue
+                val near = (px[p - 1] + px[p + 1] + px[p - w] + px[p + w] - around(p - 1) - around(p + 1) - around(p - w) - around(p + w)) / 4
+                if (near > 0.14f * up) continue
                 out += (p.toLong() shl 16) or ((a + b + c + d) / 4 and 0xffff).toLong()
             }
             out
@@ -71,43 +74,12 @@ class Stack(private val w: Int, private val h: Int, val step: Int, private val c
     var rejected = 0f
         private set
 
-    /** The sky's own glow in one frame (street lights, Moon, darker corners of the lens), for each colour. */
-    private fun glowOf(m: Mosaic): Array<Glow> {
-        val cols = 24
-        val rows = 18
-        val gx = FloatArray(cols * rows)
-        val gy = FloatArray(cols * rows)
-        val level = Array(3) { FloatArray(cols * rows) }
-        Rows.run(rows) { from, to ->
-            val v = Array(3) { IntArray(338) }
-            for (b in from until to) for (a in 0 until cols) {
-                val k = b * cols + a
-                val x0 = (w - 60) * a / (cols - 1) and 1.inv()
-                val y0 = (h - 60) * b / (rows - 1) and 1.inv()
-                gx[k] = (x0 + 26f) / w - 0.5f
-                gy[k] = (y0 + 26f) / w - 0.5f * h / w
-                val n = IntArray(3)
-                for (i in 0 until 169) for (q in 0 until 4) {
-                    val c = colour[q]
-                    v[c][n[c]++] = m.px[(y0 + i / 13 * 4 + (q shr 1)) * w + x0 + i % 13 * 4 + (q and 1)].toInt()
-                }
-                for (c in 0 until 3) {
-                    java.util.Arrays.sort(v[c], 0, n[c])
-                    // sensor values are whole numbers: the mean of the middle ones is finer than the median
-                    var sum = 0f
-                    for (i in n[c] / 4 until n[c] * 3 / 4) sum += v[c][i]
-                    level[c][k] = sum / (n[c] * 3 / 4 - n[c] / 4)
-                }
-            }
-        }
-        return Array(3) { Glow.fit(gx, gy, level[it]) }
-    }
-
     /** [noise]: spread of one sensor pixel in the dark sky. The frame's sky glow is taken off, so frames with haze or moonlight fit the others. */
-    fun add(m: Mosaic, map: SkyMap, noise: Float) {
+    fun add(m: Mosaic, map: SkyMap, noise: Float, common: Array<Glow>) {
         val px = m.px
         val sky = 0f
-        val glow = glowOf(m)
+        val now = Levels.of(m)
+        val glow = Array(3) { common[it].adjusted(now.x, now.y, now.value[it]) }
         // for each colour, the one or two places it has in a cell
         val spots = Array(3) { c -> (0 until 4).filter { colour[it] == c }.toIntArray() }
         val drops = Rows.map(outH) { from, to ->
@@ -157,7 +129,7 @@ class Stack(private val w: Int, private val h: Int, val step: Int, private val c
                     }
                     var high = false
                     var low = false
-                    val slack = 5f * noise * sqrt(1f + 1f / n)
+                    val slack = 4f * noise * sqrt(1f + 1f / n)
                     for (c in 0 until 3) {
                         val a = mean[o * 3 + c]
                         val d = v[c] - a
@@ -200,29 +172,43 @@ class Stack(private val w: Int, private val h: Int, val step: Int, private val c
         while (left < outW / 3 && !colOk(left)) left++
         while (right > outW * 2 / 3 && !colOk(right)) right--
 
-        // glow of the sky: a smooth surface through the darker half of a grid of samples, for each colour
-        val cols = 24
-        val rows = 18
+        // what is left of the sky's glow after all frames came together
+        val cols = Levels.COLS
+        val rows = Levels.ROWS
         val gx = FloatArray(cols * rows)
         val gy = FloatArray(cols * rows)
         val level = Array(3) { FloatArray(cols * rows) }
         val spread = Array(3) { FloatArray(cols * rows) }
-        val v = FloatArray(169)
-        for (b in 0 until rows) for (a in 0 until cols) {
-            val k = b * cols + a
-            val x0 = left + (right - left - 40) * a / (cols - 1)
-            val y0 = top + (bottom - top - 40) * b / (rows - 1)
-            gx[k] = (x0 + 20f) / outW - 0.5f
-            gy[k] = (y0 + 20f) / outW - 0.5f * outH / outW
-            for (c in 0 until 3) {
-                for (i in 0 until 169) v[i] = mean[((y0 + i / 13 * 3) * outW + x0 + i % 13 * 3) * 3 + c]
-                v.sort()
-                level[c][k] = v[84]
-                spread[c][k] = v[84] - v[27]
+        val rough = FloatArray(cols * rows)
+        val gap = (min((right - left) / cols, (bottom - top) / rows) / 13).coerceIn(1, 8)
+        val side = gap * 13
+        Rows.run(rows) { from, to ->
+            val v = FloatArray(169)
+            for (b in from until to) for (a in 0 until cols) {
+                val k = b * cols + a
+                val x0 = left + (right - left - side) * a / (cols - 1)
+                val y0 = top + (bottom - top - side) * b / (rows - 1)
+                gx[k] = (x0 + side / 2f) / outW
+                gy[k] = (y0 + side / 2f) / outH
+                for (c in 0 until 3) {
+                    for (i in 0 until 169) v[i] = mean[((y0 + i / 13 * gap) * outW + x0 + i % 13 * gap) * 3 + c]
+                    v.sort()
+                    level[c][k] = v[84]
+                    spread[c][k] = v[84] - v[27]
+                    if (c == 1) rough[k] = v[152] - v[17]
+                }
             }
         }
-        val glow = Array(3) { Glow.fit(gx, gy, level[it]) }
-        val sigma = FloatArray(3) { c -> spread[c].sortedArray()[cols * rows / 3].coerceAtLeast(0.05f) }
+        val glow = Array(3) { Glow.fit(gx, gy, level[it], rough, cols) }
+        // the noise of the picture, and how far the sky still is from even: neither may be stretched into view
+        val usual = rough.sortedArray()[rough.size / 3] * 2.2f
+        val sky = rough.indices.filter { rough[it] <= usual }
+        val sigma = FloatArray(3) { c ->
+            val fine = spread[c].sortedArray()[cols * rows / 3].coerceAtLeast(0.05f)
+            val off = sky.map { abs(level[c][it] - glow[c].at((gx[it] * outW).toInt(), (gy[it] * outH).toInt(), outW, outH)) }.sorted()
+            val uneven = if (off.isEmpty()) 0f else off[off.size * 7 / 10]
+            sqrt(fine * fine + 2.5f * uneven * uneven)
+        }
 
         // starlight is white on average
         val sums = Array(3) { ArrayList<Float>() }
@@ -308,38 +294,4 @@ class Stack(private val w: Int, private val h: Int, val step: Int, private val c
     }
 
     private companion object { const val SKY = 0.11f }
-}
-
-/** A smooth surface: how bright the empty sky is at each point. */
-class Glow private constructor(private val c: DoubleArray) {
-    fun at(x: Int, y: Int, w: Int, h: Int): Float {
-        val u = x.toDouble() / w - 0.5
-        val v = y.toDouble() / w - 0.5 * h / w
-        return (c[0] + u * (c[1] + u * (c[3] + u * c[6] + v * c[7]) + v * (c[4] + v * c[8])) + v * (c[2] + v * (c[5] + v * c[9]))).toFloat()
-    }
-
-    companion object {
-        private const val N = 10
-        private fun terms(u: Double, v: Double) = doubleArrayOf(1.0, u, v, u * u, u * v, v * v, u * u * u, u * u * v, u * v * v, v * v * v)
-
-        /** Through the darker part of the samples: nebulae and a bright foreground lie above the glow and must not pull it up. */
-        fun fit(x: FloatArray, y: FloatArray, z: FloatArray): Glow {
-            var c = DoubleArray(N).also { it[0] = z.sortedArray()[z.size / 2].toDouble() }
-            val weight = DoubleArray(z.size) { 1.0 }
-            repeat(8) {
-                val a = Array(N) { DoubleArray(N) }
-                val b = DoubleArray(N)
-                for (k in z.indices) {
-                    val t = terms(x[k].toDouble(), y[k].toDouble())
-                    for (r in 0 until N) { b[r] += weight[k] * t[r] * z[k]; for (s in 0 until N) a[r][s] += weight[k] * t[r] * t[s] }
-                }
-                for (r in 1 until N) a[r][r] += 1e-3
-                c = SkyMap.solve(a, b) ?: return Glow(c)
-                val res = DoubleArray(z.size) { k -> val t = terms(x[k].toDouble(), y[k].toDouble()); z[k] - (0 until N).sumOf { c[it] * t[it] } }
-                val s = res.map { abs(it) }.sorted()[res.size / 2].coerceAtLeast(1e-3)
-                for (k in z.indices) weight[k] = if (res[k] > 0) 1 / (1 + (res[k] / s) * (res[k] / s) / 4) else 1 / (1 + 0.1 * abs(res[k] / s))
-            }
-            return Glow(c)
-        }
-    }
 }
