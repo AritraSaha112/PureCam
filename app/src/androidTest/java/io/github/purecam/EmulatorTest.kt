@@ -221,13 +221,16 @@ class EmulatorTest : Harness() {
         assertEquals("darks averaged", 4, a.stacked)
         waitFor("DNG files") { rawCount() == files + 4 }
 
-        // this scene has no stars: nothing to stack, but the run must end cleanly and say so
-        onMain { a.kind = io.github.purecam.astro.FrameKind.LIGHT; a.plan(frames = 3) }
+        // one full batch and a rest. This scene has no stars: nothing to stack, but the run must end cleanly and say so
+        onMain { a.kind = io.github.purecam.astro.FrameKind.LIGHT; a.plan(frames = 12, keepRaw = false) }
         engineShutter()
         waitFor("run started", 10_000) { a.running }
         waitFor("run finished", 240_000) { !a.running }
         note("astro lights: ${a.report} / ${a.note}")
-        assertEquals("frames taken", 3, a.taken)
+        assertEquals("frames taken", 12, a.taken)
+        assertEquals("every frame is accounted for", 12, a.stacked + a.skipped)
+        val left = waitingFrames()
+        assertTrue("left in the cache: $left", left.isEmpty())
 
         onMain { engine.startAstro(test = true) }
         waitFor("test frame", 120_000) { !a.running && a.taken == 1 }
@@ -246,6 +249,8 @@ class EmulatorTest : Harness() {
         waitFor("photo camera") { ui.mode.label == "Photo" && ui.ready }
         takePhoto()
     }
+
+    private fun waitingFrames() = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.list().orEmpty().filter { it.startsWith("astro_") }
 
     private fun engineShutter() = onMain { engine.shutter() }
 
