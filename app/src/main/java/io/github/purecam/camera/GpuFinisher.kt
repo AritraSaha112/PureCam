@@ -142,8 +142,8 @@ object GpuFinisher {
             val short = hdr?.let { Clean(it.short, f.luma) }
             if (hdr != null) Log.d(TAG, "dark frames cleaned")
             // every sampler needs a texture of its own kind, even when it isn't read
-            val grid = if (hdr != null) floats(GLES30.GL_R32F, 2 * hdr.gw, hdr.gh) { row, out ->
-                out.put(hdr.a, row * hdr.gw, hdr.gw); out.put(hdr.b, row * hdr.gw, hdr.gw)
+            val grid = if (hdr != null) floats(GLES30.GL_R32F, 3 * hdr.gw, hdr.gh) { row, out ->
+                out.put(hdr.a, row * hdr.gw, hdr.gw); out.put(hdr.b, row * hdr.gw, hdr.gw); out.put(hdr.ratio, row * hdr.gw, hdr.gw)
             } else base.rootN
             val out = empty(GLES30.GL_RGBA8, w, h)
             draw(
@@ -155,7 +155,6 @@ object GpuFinisher {
                 GLES30.glUniform1f(at(p, "uToe"), f.base.curve.toe)
                 GLES30.glUniform3fv(at(p, "uMissing"), BINS, f.base.missing, 0)
                 GLES30.glUniform1i(at(p, "uHdr"), if (hdr != null) 1 else 0)
-                GLES30.glUniform1f(at(p, "uK"), hdr?.k ?: 1f)
                 GLES30.glUniform1f(at(p, "uPress"), hdr?.press ?: 0f)
                 GLES30.glUniform1f(at(p, "uLift"), hdr?.lift ?: 0f)
             }

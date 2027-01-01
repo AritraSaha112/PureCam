@@ -142,22 +142,109 @@ class AstroTest {
         assertEquals(null, t.follow(StarFinder.find(empty), 24))
     }
 
+    private val bayer = intArrayOf(0, 1, 1, 2)
+
+    /** Runs frames through batches the way the app does. [lens]: what reaches the sensor at a place, for each colour. */
+    private fun stacked(frames: Int, satellites: Set<Int>, step: Int, sky: Heaven = Heaven(3), lens: (Int, Int, Int) -> Float = { _, _, _ -> 1f }): Pair<Run, Triple<IntArray, Int, Int>> {
+        val run = Run(w, h, step, bayer)
+        for (from in 0 until frames step 10) {
+            val raw = (from until minOf(frames, from + 10)).map { k ->
+                val m = sky.frame(k, k in satellites)
+                ShortArray(w * h) { p -> (64 + m.px[p] * lens(p % w, p / w, bayer[(p / w and 1) * 2 + (p % w and 1)]) * 959 / 16000f + 0.5f).toInt().coerceIn(0, 1023).toShort() }
+            }
+            run.batch(IntArray(raw.size) { from + it }, { k, y0, rows, out -> System.arraycopy(raw[k], y0 * w, out, 0, rows * w) }, FloatArray(4) { 64f }, 1023f, null, raw.size * 10f)
+        }
+        val d = run.stack!!.develop(run.stars)
+        val out = IntArray(d.w * d.h)
+        d.draw { y0, rows, px -> System.arraycopy(px, 0, out, y0 * d.w, rows * d.w) }
+        return run to Triple(out, d.w, d.h)
+    }
+
+    /** Middle brightness of each colour in 12 × 9 blocks, without the stars. */
+    private fun blocks(p: Triple<IntArray, Int, Int>): List<IntArray> = List(108) { k ->
+        val (px, pw, ph) = p
+        IntArray(3) { c ->
+            val v = ArrayList<Int>()
+            for (j in 0 until 30) for (i in 0 until 30) v += (px[(ph * (k / 12 * 30 + j) / 270) * pw + pw * (k % 12 * 30 + i) / 360] shr (16 - 8 * c)) and 255
+            v.sorted()[450]
+        }
+    }
+
+    private fun corner(x: Int, y: Int, c: Int): Float {
+        val r = ((x - w / 2f) * (x - w / 2f) + (y - h / 2f) * (y - h / 2f)) / (w * w / 4f + h * h / 4f)
+        return floatArrayOf(1 / (1 + 1.5f * r + 1.5f * r * r), 0.9f / (1 + 1.15f * r + 1.1f * r * r), 0.8f / (1 + 1.4f * r + 1.25f * r * r))[c]
+    }
+
+    /** Lenses darken towards the corners, each colour differently. That once came out as coloured rings. */
+    @Test fun noRingsFromTheLens() {
+        val b = blocks(stacked(20, emptySet(), 1, lens = ::corner).second)
+        for (c in 0 until 3) assertTrue("colour $c from ${b.minOf { it[c] }} to ${b.maxOf { it[c] }}", b.maxOf { it[c] } - b.minOf { it[c] } <= 16)
+        assertTrue("no tint", b.all { it.max() - it.min() <= 16 })
+        assertTrue("the sky is dark, not black", b.all { it.average() in 12.0..60.0 })
+    }
+
+    /** A glow over the horizon and trees in front of it must not upset the rest of the sky. */
+    @Test fun treesAndHorizonGlow() {
+        fun lens(x: Int, y: Int, c: Int): Float {
+            val tree = y > h * 0.84 && (x / 40) % 3 == 0
+            return if (tree) 0.02f else corner(x, y, c) * (1 + 5 * exp((y - h) / 90f))
+        }
+        val b = blocks(stacked(20, emptySet(), 1, lens = ::lens).second).take(72)
+        for (c in 0 until 3) assertTrue("colour $c from ${b.minOf { it[c] }} to ${b.maxOf { it[c] }}", b.maxOf { it[c] } - b.minOf { it[c] } <= 22)
+    }
+
+    /** Warm pixels stay put while the stars move on: they are found in a batch and don't leave coloured dots. */
+    @Test fun warmPixelsAreFound() {
+        val r = Random(8)
+        val warm = HashMap<Int, Int>()
+        repeat(1500) { warm[(4 + r.nextInt(h - 8)) * w + 4 + r.nextInt(w - 8)] = 25 + r.nextInt(60) }
+        val sky = Heaven(5)
+        val raw = List(10) { k -> sky.frame(k, false).let { m -> ShortArray(w * h) { p -> (64 + m.px[p] * 959 / 16000f + 0.5f + (warm[p] ?: 0)).toInt().coerceIn(0, 1023).toShort() } } }
+        val from = FrameRows { k, y0, rows, out -> System.arraycopy(raw[k], y0 * w, out, 0, rows * w) }
+        val m = Calibrate.run(Common.middle(10, w, h, 29, from), w, h, bayer, FloatArray(4) { 64f }, 1023f, null, 29, repair = false)
+        val c = Common.of(m, true)
+        assertTrue("found ${c.warmPixels} of ${warm.size}", c.warmPixels > warm.size * 0.85 && c.warmPixels < warm.size * 1.3)
+        val f = Calibrate.run(raw[3].copyOf(), w, h, bayer, FloatArray(4) { 64f }, 1023f, null)
+        c.clean(f, StarFinder.noise(f))
+        val real = StarFinder.find(f).stars.count { s -> sky.x.indices.any { i -> sky.place(i, 3).let { (x, y) -> hypot(x - s.x, y - s.y) < 1.0 } } }
+        assertTrue("stars survive: $real", real > 80)
+    }
+
+    /** Near the pole stars stand still for a whole batch. They are wider than one pixel and must not be taken for warm pixels. */
+    @Test fun starsNearThePoleAreKept() {
+        val sky = Heaven(9)
+        val still = sky.frame(0, false)
+        val r = Random(1)
+        val raw = List(10) { ShortArray(w * h) { p -> (64 + (still.px[p] + r.nextGaussian() * 60) * 959 / 16000 + 0.5).toInt().coerceIn(0, 1023).toShort() } }
+        val from = FrameRows { k, y0, rows, out -> System.arraycopy(raw[k], y0 * w, out, 0, rows * w) }
+        val c = Common.of(Calibrate.run(Common.middle(10, w, h, 29, from), w, h, bayer, FloatArray(4) { 64f }, 1023f, null, 29, repair = false), true)
+        val f = Calibrate.run(raw[3].copyOf(), w, h, bayer, FloatArray(4) { 64f }, 1023f, null)
+        val before = StarFinder.find(f).stars
+        c.clean(f, StarFinder.noise(f))
+        val after = StarFinder.find(f).stars
+        assertTrue("${after.size} of ${before.size} stars left", after.size > before.size * 0.9)
+        assertEquals("their light too", before.take(40).sumOf { it.flux.toDouble() }, after.take(40).sumOf { it.flux.toDouble() }, before.take(40).sumOf { it.flux.toDouble() } * 0.1)
+    }
+
+    /** The first frame may be a bad one. */
+    @Test fun theBestFrameSetsTheScale() {
+        val (run, _) = stacked(10, emptySet(), 1, Heaven(6)) { _, _, _ -> 1f }
+        assertEquals(10, run.stack!!.frames)
+        val sky = Heaven(6)
+        val blurred = Run(w, h, 1, bayer)
+        val r = Random(2)
+        // haze takes light from the stars, not from the noise
+        val raw = List(10) { k -> sky.frame(k, false).let { m -> ShortArray(w * h) { p -> (64 + (if (k == 0) 400 + (m.px[p] - 400) / 6 + (r.nextGaussian() * 60).toInt() else m.px[p].toInt()) * 959 / 16000f).toInt().toShort() } } }
+        blurred.batch(IntArray(10) { it }, { k, y0, rows, out -> System.arraycopy(raw[k], y0 * w, out, 0, rows * w) }, FloatArray(4) { 64f }, 1023f, null, 100f)
+        assertTrue("reference is ${blurred.reference}", blurred.reference > 0)
+        assertEquals("only the hazy first frame is left out", 9, blurred.stack!!.frames)
+    }
+
     @Test fun stackingRemovesNoiseAndSatellites() {
         fun picture(frames: Int, satellites: Set<Int>, step: Int): Triple<IntArray, Int, Int> {
-            val sky = Heaven(3)
-            val first = StarFinder.find(sky.frame(0, 0 in satellites))
-            val t = Tracker(first, w, h)
-            val s = Stack(w, h, step, intArrayOf(0, 1, 1, 2))
-            for (k in 0 until frames) {
-                val m = sky.frame(k, k in satellites)
-                val f = StarFinder.find(m)
-                s.add(m, if (k == 0) SkyMap.none(w, h) else t.follow(f, k)!!.map, f.noise / 2)
-            }
-            assertEquals(frames, s.frames)
-            val d = s.develop(first.stars)
-            val out = IntArray(d.w * d.h)
-            d.draw { y0, rows, px -> System.arraycopy(px, 0, out, y0 * d.w, rows * d.w) }
-            return Triple(out, d.w, d.h)
+            val (run, p) = stacked(frames, satellites, step)
+            assertEquals(frames, run.stack!!.frames)
+            return p
         }
         val (px, pw, ph) = picture(12, setOf(0, 5), 1)
         fun g(x: Int, y: Int) = (px[y * pw + x] shr 8) and 255
