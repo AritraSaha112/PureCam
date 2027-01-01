@@ -1,0 +1,326 @@
+photo (PHOTO, NATURAL) saved after 26304 ms; Natural, 8 of 8 frames (YUV), 7.4 used per pixel, ISO 100, 4.5 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 24.9 s
+photo (PHOTO, NATURAL) saved after 19769 ms; Natural, 8 of 8 frames (YUV), 7.6 used per pixel, ISO 100, 4.4 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 18.6 s
+photo (PHOTO, NATURAL) saved after 18330 ms; Natural, 8 of 8 frames (YUV), 7.5 used per pixel, ISO 100, 9.7 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.2 stops (x4.1), finished on GPU, 17.1 s
+RAW off: 179.91032, 204.69164, 154.14336, 67.76588 Natural, 8 of 8 frames (YUV), 7.6 used per pixel, ISO 100, 4.4 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 18.6 s
+RAW on: 183.55458, 205.2544, 157.45305, 66.85123 Natural, 8 of 8 frames (YUV), 7.5 used per pixel, ISO 100, 9.7 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.2 stops (x4.1), finished on GPU, 17.1 s
+photo (PHOTO, NATURAL) saved after 21986 ms; Natural, 8 of 8 frames (YUV), 7.2 used per pixel, ISO 100, 4.5 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.1), finished on GPU, 17.8 s
+gfxinfo:
+Total frames rendered: 356
+Janky frames: 353 (99.16%)
+Janky frames (legacy): 311 (87.36%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 550ms
+99th percentile: 850ms
+Number Missed Vsync: 53
+Number Slow UI thread: 102
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+left the app while processing=true
+gfxinfo:
+Total frames rendered: 41
+Janky frames: 40 (97.56%)
+Janky frames (legacy): 37 (90.24%)
+50th percentile: 250ms
+90th percentile: 600ms
+95th percentile: 600ms
+99th percentile: 900ms
+Number Missed Vsync: 14
+Number Slow UI thread: 19
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 98
+Janky frames: 97 (98.98%)
+Janky frames (legacy): 91 (92.86%)
+50th percentile: 200ms
+90th percentile: 450ms
+95th percentile: 750ms
+99th percentile: 1950ms
+Number Missed Vsync: 31
+Number Slow UI thread: 43
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+front camera: 1, refused: []
+photo (PHOTO, NATURAL) saved after 17959 ms; Natural, 8 of 8 frames (YUV), 7.5 used per pixel, ISO 100, 2.3 ms, frame noise 0.3, local noise up to 1.0x, HDR +0.5 stops (x8.1), finished on GPU, 17.3 s
+gfxinfo:
+Total frames rendered: 125
+Janky frames: 124 (99.20%)
+Janky frames (legacy): 109 (87.20%)
+50th percentile: 200ms
+90th percentile: 450ms
+95th percentile: 500ms
+99th percentile: 600ms
+Number Missed Vsync: 21
+Number Slow UI thread: 48
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+astro target Orion Nebula: 100 x 10.0 s
+gfxinfo:
+Total frames rendered: 95
+Janky frames: 93 (97.89%)
+Janky frames (legacy): 82 (86.32%)
+50th percentile: 200ms
+90th percentile: 550ms
+95th percentile: 650ms
+99th percentile: 1100ms
+Number Missed Vsync: 26
+Number Slow UI thread: 41
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+graphics chip: ok=true problem=null
+graphics chip against processor: largest difference 1 of 255
+gfxinfo:
+Total frames rendered: 49
+Janky frames: 48 (97.96%)
+Janky frames (legacy): 43 (87.76%)
+50th percentile: 200ms
+90th percentile: 450ms
+95th percentile: 600ms
+99th percentile: 1150ms
+Number Missed Vsync: 7
+Number Slow UI thread: 12
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+photo (PHOTO, NATURAL) saved after 18673 ms; Natural, 8 of 8 frames (YUV), 7.5 used per pixel, ISO 100, 4.4 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 17.1 s
+gfxinfo:
+Total frames rendered: 206
+Janky frames: 198 (96.12%)
+Janky frames (legacy): 188 (91.26%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 550ms
+99th percentile: 700ms
+Number Missed Vsync: 37
+Number Slow UI thread: 52
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+night: Natural at night, 8 of 8 frames (YUV), 7.2 used per pixel, ISO 100, 7.3 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.8 stops (x7.9), finished on GPU, 17.9 s
+gfxinfo:
+Total frames rendered: 120
+Janky frames: 118 (98.33%)
+Janky frames (legacy): 112 (93.33%)
+50th percentile: 200ms
+90th percentile: 450ms
+95th percentile: 550ms
+99th percentile: 650ms
+Number Missed Vsync: 28
+Number Slow UI thread: 38
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+astro darks: Darks, asked 1/10 s, got 1/10 s, ISO 400, 4 frames taken, dark frame saved: true
+astro lights: Lights, asked 1/10 s, got 1/10 s, ISO 400, 12 frames taken, 5 stacked at 1/1 size, 6 cloudy, 1 without matching stars left out, 53 stars, star width 6.2 px, darks used, 1.386% of light rejected, frame 2 is the reference, 0 warm pixels corrected, 922 ms per frame / 5 frames stacked, 1 s of light. Left out: 6 cloudy, 1 without matching stars
+astro test: Lights, asked 1/10 s, got 1/10 s, ISO 400, 1 frames taken, 1 stacked at 1/1 size, none left out, 28 stars, star width 5.9 px, darks none, 0.000% of light rejected, frame 1 is the reference, 0 warm pixels corrected, 1349 ms per frame / 28 stars, 5.9 pixels wide. Smaller is sharper.
+astro stopped after 7: 1 frames stacked, 0 s of light. Left out: 6 without matching stars
+photo (PHOTO, NATURAL) saved after 21314 ms; Natural, 8 of 8 frames (YUV), 7.2 used per pixel, ISO 100, 4.5 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 18.0 s
+gfxinfo:
+Total frames rendered: 296
+Janky frames: 293 (98.99%)
+Janky frames (legacy): 260 (87.84%)
+50th percentile: 250ms
+90th percentile: 550ms
+95th percentile: 650ms
+99th percentile: 900ms
+Number Missed Vsync: 83
+Number Slow UI thread: 123
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+video saved, 8927 ms
+gfxinfo:
+Total frames rendered: 104
+Janky frames: 103 (99.04%)
+Janky frames (legacy): 97 (93.27%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 500ms
+99th percentile: 550ms
+Number Missed Vsync: 23
+Number Slow UI thread: 44
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+photo (PHOTO, NATURAL) saved after 21171 ms; Natural, 8 of 8 frames (YUV), 7.2 used per pixel, ISO 100, 4.5 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 19.3 s
+photo (PHOTO, NATURAL) saved after 18505 ms; Natural, 8 of 8 frames (YUV), 7.1 used per pixel, ISO 100, 4.4 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.0 stops (x8.1), finished on GPU, 17.1 s
+photo (PHOTO, NATURAL) saved after 14397 ms; Natural, 12 of 12 frames (YUV), 11.4 used per pixel, ISO 100, 4.3 ms, frame noise 0.3, local noise up to 1.0x, HDR +0.4 stops (x8.1), finished on GPU, 12.0 s, zoom 3.0x from 618 x 464 sensor pixels
+zoom 3x against the middle of 1x: difference 4.4567544725206165 (against the whole picture: 39.51343663533529); size (1392, 1854)
+gfxinfo:
+Total frames rendered: 232
+Janky frames: 232 (100.00%)
+Janky frames (legacy): 199 (85.78%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 550ms
+99th percentile: 750ms
+Number Missed Vsync: 42
+Number Slow UI thread: 71
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 47
+Janky frames: 44 (93.62%)
+Janky frames (legacy): 45 (95.74%)
+50th percentile: 200ms
+90th percentile: 500ms
+95th percentile: 600ms
+99th percentile: 1150ms
+Number Missed Vsync: 12
+Number Slow UI thread: 23
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 38
+Janky frames: 38 (100.00%)
+Janky frames (legacy): 34 (89.47%)
+50th percentile: 250ms
+90th percentile: 500ms
+95th percentile: 550ms
+99th percentile: 750ms
+Number Missed Vsync: 11
+Number Slow UI thread: 22
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+photo (PHOTO, NATURAL) saved after 19611 ms; Natural, 8 of 8 frames (YUV), 7.4 used per pixel, ISO 100, 4.5 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.1 stops (x8.2), finished on GPU, 18.3 s
+photo (PHOTO, VIVID) saved after 19215 ms; Vivid, 8 of 8 frames (YUV), 7.3 used per pixel, ISO 100, 4.3 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.0 stops (x8.1), finished on GPU, 17.9 s
+photo (PORTRAIT, NATURAL) saved after 20036 ms; Natural, 8 of 8 frames (YUV), 7.3 used per pixel, ISO 100, 4.2 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.0 stops (x8.1), finished on GPU, 18.1 s
+photo (PRO, NATURAL) saved after 12547 ms; Natural, 8 of 8 frames (YUV), 7.3 used per pixel, ISO 100, 4.2 ms, frame noise 0.3, local noise up to 1.0x, no HDR frames, finished on GPU, 11.2 s
+gfxinfo:
+Total frames rendered: 445
+Janky frames: 442 (99.33%)
+Janky frames (legacy): 396 (88.99%)
+50th percentile: 200ms
+90th percentile: 500ms
+95th percentile: 650ms
+99th percentile: 850ms
+Number Missed Vsync: 125
+Number Slow UI thread: 157
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+exposure compensation: -9..9 steps of 0.33333334
+photo (PHOTO, NATURAL) saved after 19160 ms; Natural, 8 of 8 frames (YUV), 7.6 used per pixel, ISO 100, 17.6 ms, frame noise 0.3, local noise up to 1.0x, HDR +1.9 stops (x4.0), finished on GPU, 17.8 s
+gfxinfo:
+Total frames rendered: 262
+Janky frames: 260 (99.24%)
+Janky frames (legacy): 231 (88.17%)
+50th percentile: 200ms
+90th percentile: 500ms
+95th percentile: 600ms
+99th percentile: 750ms
+Number Missed Vsync: 76
+Number Slow UI thread: 101
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 102
+Janky frames: 102 (100.00%)
+Janky frames (legacy): 92 (90.20%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 500ms
+99th percentile: 650ms
+Number Missed Vsync: 19
+Number Slow UI thread: 42
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 89
+Janky frames: 89 (100.00%)
+Janky frames (legacy): 80 (89.89%)
+50th percentile: 200ms
+90th percentile: 400ms
+95th percentile: 550ms
+99th percentile: 750ms
+Number Missed Vsync: 15
+Number Slow UI thread: 26
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+gfxinfo:
+Total frames rendered: 101
+Janky frames: 100 (99.01%)
+Janky frames (legacy): 86 (85.15%)
+50th percentile: 200ms
+90th percentile: 450ms
+95th percentile: 600ms
+99th percentile: 800ms
+Number Missed Vsync: 23
+Number Slow UI thread: 29
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 2.9999905
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+after pinch close: ui 1.1813586, camera 0 asked 1.1813586
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+hold still screenshot: frames still being taken after it=true
+zoom changed during processing: started while processing=true, still processing after=true
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 1.0x -> camera 0 asked 1.0000703
+zoom 0.5x -> camera 1 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0

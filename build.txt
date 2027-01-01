@@ -1,0 +1,16 @@
+commit b9bb9e566ea1d396919580adb3e186ee044c56b7 run 53109409899
+apk:
+total 70712
+-rw-r--r-- 1 runner runner 26263427 Jan  1 07:57 release-arm64.apk
+-rw-r--r-- 1 runner runner 46144810 Jan  1 07:57 release-x86_64.apk
+
+app/build/outputs/apk/debug:
+total 133936
+-rw-r--r-- 1 runner runner 137145440 Jan  1 07:58 app-debug.apk
+-rw-r--r-- 1 runner runner       402 Jan  1 07:58 output-metadata.json
+arm64 release native libs:
+    10096  1981-01-01 01:01   lib/arm64-v8a/libandroidx.graphics.path.so
+ 21597896  1981-01-01 01:01   lib/arm64-v8a/libxeno_native.so
+lint:
+/home/runner/work/PureCam/PureCam/app/src/main/java/io/github/purecam/ui/SkySheet.kt:83: Error: produceState calls should assign value inside the producer lambda [ProduceStateDoesNotAssignValue from androidx.compose.runtime]
+1 errors, 16 warnings

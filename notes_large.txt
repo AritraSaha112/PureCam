@@ -1,0 +1,44 @@
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+after pinch close: ui 1.1813586, camera 0 asked 1.1813586
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+hold still screenshot: frames still being taken after it=true
+zoom changed during processing: started while processing=true, still processing after=true
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 1.0x -> camera 0 asked 1.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 0.5x -> camera 1 asked 1.0
+zoom 2.0x -> camera 0 asked 2.0
+zoom 3.0x -> camera 0 asked 3.0
+zoom 2.0x -> camera 0 asked 2.0
