@@ -44,7 +44,12 @@ object ShotPlan {
     /** The darker exposure for highlights and how many times darker it is, or null if the camera can't go much darker. */
     fun dark(now: Exposure, iso: IntRange, ns: LongRange): Pair<Exposure, Float>? {
         val want = now.light / DARK_RATIO
-        val time = (want / now.iso).roundToLong().coerceIn(ns.first, ns.last)
+        // Lamps on 50 Hz mains pulse every 10 ms. A shorter exposure catches them brighter in some rows than in others,
+        // so indoors the gain is lowered and the exposure kept at one whole pulse.
+        val pulse = 10 * MS
+        val time = (if (now.ns >= pulse && want / pulse >= iso.first) pulse else (want / now.iso).roundToLong().let { t ->
+            if (now.ns >= pulse) min(pulse, (want / iso.first).roundToLong()) else t
+        }).coerceIn(ns.first, ns.last)
         val gain = (want / time).roundToInt().coerceIn(iso.first, iso.last)
         val e = Exposure(gain, time)
         val ratio = (now.light / e.light).toFloat()
