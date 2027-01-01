@@ -172,13 +172,16 @@ class PhotoPipelineTest {
         assertTrue("window still brighter than the room", minOf(a, b) > ((px[72][20] shr 8) and 255) + 40)
     }
 
+    /** 0..1, different for each patch of a wall. A regular pattern could be matched one patch off. */
+    private fun patch(a: Int, b: Int) = ((a * 73856093) xor (b * 19349663)).let { (it xor (it ushr 9)) and 255 } / 255f
+
     /** A room with a burnt lamp; [help] is what the phone did to the brightness of a picture, by place. */
     private fun room(exposure: Float, shift: Int = 0, power: Float = 1.3f, help: (Int, Int) -> Float = { _, _ -> 1f }) = YuvFrame(w, h).apply {
         for (j in 0 until h) for (i in 0 until w) {
             val x = i + shift
             val lamp = if (j in h / 5..h / 4 && x in w / 4..w * 3 / 4) power else 0f
             val glow = 2.2f * kotlin.math.exp(-((j - h * 0.22f) / (h * 0.12f)).let { it * it })
-            val light = lamp + glow + if ((x / 8 + j / 8) and 1 == 0) 0.22f else 0.4f
+            val light = lamp + glow + 0.15f + 0.3f * patch((x + 80) / 8, j / 8)
             y[j * w + i] = Curve.SRGB.fromLight(light * exposure * help(i, j)).coerceIn(0, Curve.WHITE).toShort()
         }
         u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
@@ -199,7 +202,6 @@ class PhotoPipelineTest {
         val cases = mapOf(
             "brightened everywhere" to finished(room(1 / 8f) { _, _ -> 1.9f }),
             "brightened on one side" to finished(room(1 / 8f) { i, _ -> 1f + 0.9f * i / w }),
-            // bands much wider than a block, as in a full-size photo
             "lamp pulses" to finished(room(1 / 8f) { _, j -> 1f + 0.4f * kotlin.math.sin(j * 7f / h) }),
             "hand moved" to finished(room(1 / 8f, shift = 5)),
         )
@@ -210,6 +212,9 @@ class PhotoPipelineTest {
         // so bright that the tube itself is burnt in the dark frames too: the wall beside it still has to come back
         val glaring = finished(room(1 / 8f, power = 7f) { _, _ -> 1.9f }, 7f)
         assertTrue("glaring lamp: ${g(glaring, beside)}", g(glaring, beside) < 245)
+        // inside a burnt patch a fast pulse can't be measured, only estimated from its edge; still no bloom
+        val fast = finished(room(1 / 8f) { _, j -> 1f + 0.4f * kotlin.math.sin(j * 15f / h) })
+        assertTrue("fast pulse: ${g(fast, beside)}", g(fast, beside) in 190.0..245.0)
         for ((name, a) in cases) for (j in listOf(beside, (h * 0.33f).toInt(), h / 2, h * 3 / 4)) assertEquals("$name, row $j", g(plain, j), g(a, j), 14.0)
     }
 
