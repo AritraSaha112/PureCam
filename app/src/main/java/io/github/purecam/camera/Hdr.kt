@@ -49,6 +49,9 @@ class Hdr private constructor(
 
         const val WORTH_IT = 0.003f
 
+        /** Share of blocks that have to fit for the darker frames to be used. */
+        private const val ENOUGH = 0.6f
+
         private fun top(m: Merged, ci: Int, cj: Int): Float {
             val y = m.y[2 * cj * m.w + 2 * ci].toFloat()
             val u = m.u[cj * m.cw + ci] - 128f * FP
@@ -94,7 +97,7 @@ class Hdr private constructor(
             // Phones brighten dark pictures on their own, differently in every corner; [match] follows that. What can't be
             // followed (something moved, or the picture shows something else) gives wrong colours and grey patches.
             if (abs(ln(k / nominal)) > ln(4f)) { why = String.format(Locale.US, "dark frames came out x%.1f instead of x%.1f", k, nominal); return null }
-            if (match.agree < 0.6f) { why = "dark frames match only ${(match.agree * 100).toInt()}%"; return null }
+            if (match.agree < ENOUGH) { why = "dark frames match only ${(match.agree * 100).toInt()}%"; return null }
             why = null
 
             val fill = surroundings(base, short, field, gw, gh)
@@ -409,14 +412,23 @@ class Hdr private constructor(
             val size = max(gw, gh)
             val row = lines(q, said, gw, gh, middle)
             for (i in known) q[i] -= row[i / gw]
-            var even = spread(q, weight, said, gw, gh, size / 3)
-            for ((reach, finest) in listOf(0.6f to size / 6, 0.5f to size / 12, 0.4f to size / 24, 0.3f to 2, 0.2f to 2)) {
-                for (i in known) { val e = (q[i] - even[i]) / reach; weight[i] = said[i] / (1 + e * e * e * e) }
-                even = spread(q, weight, said, gw, gh, finest)
+            // Strict first: small areas that contradict the rest have moved. If much of the picture contradicts the rest, it is the
+            // phone that brightened whole regions, and those are followed as they are.
+            fun settle(strict: Boolean): FloatArray {
+                for (i in known) weight[i] = said[i]
+                var even = spread(q, weight, said, gw, gh, if (strict) size / 3 else size / 12, strict)
+                for ((reach, finest) in listOf(0.6f to if (strict) size / 6 else size / 24, 0.5f to if (strict) size / 12 else size / 24, 0.4f to size / 24, 0.3f to 2, 0.2f to 2)) {
+                    for (i in known) { val e = (q[i] - even[i]) / reach; weight[i] = said[i] / (1 + e * e * e * e) }
+                    even = spread(q, weight, said, gw, gh, finest, strict)
+                }
+                return even
             }
-            val good = known.count { abs(q[it] - even[it]) < 0.35f }
+            fun fits(even: FloatArray) = known.count { abs(q[it] - even[it]) < 0.35f } / known.size.toFloat()
+            var even = settle(strict = true)
+            var agree = fits(even)
+            if (agree < ENOUGH) { even = settle(strict = false); agree = fits(even) }
             for (i in even.indices) even[i] += row[i / gw]
-            return Match(2f.pow(middle), even, good / known.size.toFloat())
+            return Match(2f.pow(middle), even, agree)
         }
 
         /**
@@ -443,7 +455,7 @@ class Hdr private constructor(
         }
 
         /** Smooths [q] and fills its gaps from the nearest known places, the nearer the better. */
-        private fun spread(q: FloatArray, weight: FloatArray, said: FloatArray, w: Int, h: Int, finest: Int): FloatArray {
+        private fun spread(q: FloatArray, weight: FloatArray, said: FloatArray, w: Int, h: Int, finest: Int, strict: Boolean): FloatArray {
             var out = FloatArray(q.size)
             // from wide to narrow: each round overrules the one before where it has something to go by
             var r = max(w, h) / 3
@@ -454,7 +466,7 @@ class Hdr private constructor(
                 val before = out
                 out = FloatArray(q.size) { i ->
                     // a place where most blocks have lost their say keeps what its wider surroundings tell
-                    val sure = (n[i] / 0.06f).coerceAtMost(1f) * smooth(0.2f, 0.6f, n[i] / max(all[i], 1e-6f))
+                    val sure = (n[i] / 0.06f).coerceAtMost(1f) * if (strict) smooth(0.2f, 0.6f, n[i] / max(all[i], 1e-6f)) else 1f
                     if (n[i] > 1e-6f) before[i] + (sum[i] / n[i] - before[i]) * sure else before[i]
                 }
                 r /= 2
