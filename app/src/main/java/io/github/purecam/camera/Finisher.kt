@@ -38,7 +38,7 @@ object CpuFinisher {
                         val lost = (level(m.y[j * w + i]) shr BIN_SHIFT) * 3
                         for (k in 0..2) { top[k] = c[k]; c[k] = light(c[k], m.curve) + m.missing[lost + k] }
                     }
-                    if (h != null) tone(h, i, j, max(top[0], max(top[1], top[2])) / Curve.WHITE, c, s)
+                    if (h != null) tone(h, i, j, top, c, s)
                     else if (m.curve.toe > 0f) for (k in 0..2) c[k] = screen(c[k])
                     px[(j - y0) * w + i] = (255 shl 24) or (byte(c[0]) shl 16) or (byte(c[1]) shl 8) or byte(c[2])
                 }
@@ -88,18 +88,7 @@ object CpuFinisher {
 
     private fun screen(v: Float) = Curve.srgb(v) * Curve.WHITE
 
-    private fun tone(h: Hdr, i: Int, j: Int, brightest: Float, c: FloatArray, s: FloatArray) {
-        var t = Hdr.trust(brightest)
-        val short = h.short
-        val sy = short.y[j * short.w + i]
-        if (t > 0f && sy != Merged.NONE) {
-            colour(short, i, j, sy.toFloat(), s)
-            for (k in 0..2) s[k] = light(s[k], short.curve) * h.k
-            t *= Hdr.smooth(0.55f, 0.85f, max(s[0], max(s[1], s[2])) / max(c[0], max(c[1], max(c[2], 1f / 4096))))
-            for (k in 0..2) c[k] += (s[k] - c[k]) * t
-        }
-        // local brightness at this pixel
-        val x = ln(max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 1f / 4096)) / 0.6931472f
+    private fun tone(h: Hdr, i: Int, j: Int, was: FloatArray, c: FloatArray, s: FloatArray) {
         val gx = ((i + 0.5f) / Hdr.CELL - 0.5f).coerceIn(0f, h.gw - 1f)
         val gy = ((j + 0.5f) / Hdr.CELL - 0.5f).coerceIn(0f, h.gh - 1f)
         val x0 = gx.toInt()
@@ -108,16 +97,37 @@ object CpuFinisher {
         val y1 = min(y0 + 1, h.gh - 1)
         val fx = gx - x0
         val fy = gy - y0
-        fun at(g: FloatArray) = (g[y0 * h.gw + x0] * (1 - fx) + g[y0 * h.gw + x1] * fx) * (1 - fy) +
-            (g[y1 * h.gw + x0] * (1 - fx) + g[y1 * h.gw + x1] * fx) * fy
+        fun at(g: FloatArray, o: Int = 0) = (g[o + y0 * h.gw + x0] * (1 - fx) + g[o + y0 * h.gw + x1] * fx) * (1 - fy) +
+            (g[o + y1 * h.gw + x0] * (1 - fx) + g[o + y1 * h.gw + x1] * fx) * fy
+        val t = Hdr.trust(max(was[0], max(was[1], was[2])) / Curve.WHITE)
+        val short = h.short
+        val sy = short.y[j * short.w + i]
+        if (t > 0f && sy != Merged.NONE) {
+            colour(short, i, j, sy.toFloat(), s)
+            val ratio = exp(at(h.ratio) * 0.6931472f)
+            for (k in 0..2) s[k] = light(s[k], short.curve) * ratio
+            val sure = Hdr.smooth(0.4f, 0.65f, max(s[0], max(s[1], s[2])) / max(c[0], max(c[1], max(c[2], 1f / 4096))))
+            val tr = Hdr.trust(was[0] / Curve.WHITE)
+            val tg = Hdr.trust(was[1] / Curve.WHITE)
+            val tb = Hdr.trust(was[2] / Curve.WHITE)
+            val fit = Hdr.fit(c[0], c[1], c[2], s[0], s[1], s[2], tr, tg, tb)
+            // where the darker frames show something else, the light around it stands in
+            val n = h.gw * h.gh
+            c[0] += (s[0] * fit * sure + max(at(h.fill, 0), c[0]) * (1 - sure) - c[0]) * tr
+            c[1] += (s[1] * fit * sure + max(at(h.fill, n), c[1]) * (1 - sure) - c[1]) * tg
+            c[2] += (s[2] * fit * sure + max(at(h.fill, 2 * n), c[2]) * (1 - sure) - c[2]) * tb
+        }
+        // local brightness at this pixel
+        val x = ln(max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 1f / 4096)) / 0.6931472f
         val b = at(h.a) * x + at(h.b)
         val gain = exp((Hdr.tone(b, h.press, h.lift) - b) * 0.6931472f)
         for (k in 0..2) c[k] *= gain
-        // roll off softly into white, and let very bright colours fade towards it
+        // roll off softly into white, and let very bright colours fade towards it; strong ones (an orange cloth) stay themselves
         val top = max(c[0], max(c[1], c[2]))
         if (top > 0.8f) {
             val soft = 0.8f + 0.2f * (1f - exp(-(top - 0.8f) / 0.2f))
-            val fade = 0.25f * (1f - soft / top)
+            val second = c[0] + c[1] + c[2] - top - min(c[0], min(c[1], c[2]))
+            val fade = 0.25f * (1f - soft / top) * Hdr.smooth(0.3f, 0.8f, second / top)
             for (k in 0..2) { val v = c[k] * soft / top; c[k] = v + (soft - v) * fade }
         }
         for (k in 0..2) c[k] = screen(c[k])
