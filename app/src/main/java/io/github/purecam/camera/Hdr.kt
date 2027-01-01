@@ -406,26 +406,55 @@ class Hdr private constructor(
             // Where something moved, a block compares two different things. Such blocks differ from those around them, while
             // what the phone or a lamp does changes gently. They lose their say, round by round, so they don't cast shadows.
             val said = weight.copyOf()
-            var even = spread(q, weight, gw, gh, middle, max(gw, gh) / 12)
-            for (reach in floatArrayOf(0.6f, 0.4f, 0.25f, 0.2f)) {
+            val size = max(gw, gh)
+            val row = lines(q, said, gw, gh, middle)
+            for (i in known) q[i] -= row[i / gw]
+            var even = spread(q, weight, said, gw, gh, size / 3)
+            for ((reach, finest) in listOf(0.6f to size / 6, 0.5f to size / 12, 0.4f to size / 24, 0.3f to 2, 0.2f to 2)) {
                 for (i in known) { val e = (q[i] - even[i]) / reach; weight[i] = said[i] / (1 + e * e * e * e) }
-                even = spread(q, weight, gw, gh, middle, if (reach > 0.3f) max(gw, gh) / 24 else 2)
+                even = spread(q, weight, said, gw, gh, finest)
             }
             val good = known.count { abs(q[it] - even[it]) < 0.35f }
+            for (i in even.indices) even[i] += row[i / gw]
             return Match(2f.pow(middle), even, good / known.size.toFloat())
         }
 
+        /**
+         * The sensor is read row by row, so a pulsing lamp changes whole rows at once, and nothing that moves does. The
+         * middle value of each row's blocks, over a few rows; rows that show too little take it from the nearest that don't.
+         */
+        private fun lines(q: FloatArray, said: FloatArray, w: Int, h: Int, middle: Float): FloatArray {
+            val near = max(1, h / 60)
+            val out = FloatArray(h) { j ->
+                val v = ArrayList<Float>()
+                val from = max(0, j - near)
+                val to = min(h - 1, j + near)
+                for (y in from..to) for (x in 0 until w) if (said[y * w + x] > 0.02f) v += q[y * w + x]
+                if (v.size < w * (to - from + 1) / 4) Float.NaN else { v.sort(); v[v.size / 2] }
+            }
+            val full = out.indices.filter { !out[it].isNaN() }
+            if (full.isEmpty()) return FloatArray(h) { middle }
+            val filled = FloatArray(h) { j ->
+                val a = full.lastOrNull { it <= j } ?: full.first()
+                val b = full.firstOrNull { it >= j } ?: full.last()
+                if (a == b) out[a] else out[a] + (out[b] - out[a]) * (j - a) / (b - a)
+            }
+            return box(filled, 1, h, near)
+        }
+
         /** Smooths [q] and fills its gaps from the nearest known places, the nearer the better. */
-        private fun spread(q: FloatArray, weight: FloatArray, w: Int, h: Int, middle: Float, finest: Int): FloatArray {
-            var out = FloatArray(q.size) { middle }
+        private fun spread(q: FloatArray, weight: FloatArray, said: FloatArray, w: Int, h: Int, finest: Int): FloatArray {
+            var out = FloatArray(q.size)
             // from wide to narrow: each round overrules the one before where it has something to go by
             var r = max(w, h) / 3
             while (r >= max(2, finest)) {
                 val sum = box(FloatArray(q.size) { q[it] * weight[it] }, w, h, r)
                 val n = box(weight, w, h, r)
+                val all = box(said, w, h, r)
                 val before = out
                 out = FloatArray(q.size) { i ->
-                    val sure = (n[i] / 0.06f).coerceAtMost(1f)
+                    // a place where most blocks have lost their say keeps what its wider surroundings tell
+                    val sure = (n[i] / 0.06f).coerceAtMost(1f) * smooth(0.2f, 0.6f, n[i] / max(all[i], 1e-6f))
                     if (n[i] > 1e-6f) before[i] + (sum[i] / n[i] - before[i]) * sure else before[i]
                 }
                 r /= 2

@@ -250,6 +250,26 @@ class PhotoPipelineTest {
         }
     }
 
+    /** A plain patch beside the sky that changed between the frames, both ways: it must not tint the sky around it. */
+    @Test fun aChangedPatchCastsNoShadow() {
+        fun scene(exposure: Float, patch: Float) = YuvFrame(w, h).apply {
+            for (j in 0 until h) for (i in 0 until w) {
+                val light = if (i in 40 until 72 && j in 48 until 80) patch else if (j < h / 2) 2f else 0.15f + 0.3f * patch((i + 80) / 8, j / 8)
+                y[j * w + i] = Curve.SRGB.fromLight(min(1f, light * exposure)).toShort()
+            }
+            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+        }
+        for ((before, after) in listOf(0.3f to 0.62f, 0.62f to 0.3f)) {
+            val base = FrameMerger(scene(1f, before)).result()
+            val hdr = Hdr.combine(base, FrameMerger(scene(1 / 8f, after)).result(), 8f)
+            assertNotNull(Hdr.why, hdr)
+            val out = IntArray(w * h)
+            CpuFinisher.render(Finish(base, hdr, 0f, 0f)) { y0, n, px -> System.arraycopy(px, 0, out, y0 * w, n * w) }
+            val g = (0 until w * (h / 2 - 8)).filter { it % w !in 32 until 80 || it / w < 40 }.map { (out[it] shr 8) and 255 }
+            assertTrue("$before to $after: sky from ${g.min()} to ${g.max()}", g.max() - g.min() < 10)
+        }
+    }
+
     /** One colour burnt out: if the block's ratio is a little off, the pixel's other colours put it right. */
     @Test fun restoredColoursKeepTheirHue() {
         // true light 0.5 0.6 1.3; the dark frames came out 20% too bright
