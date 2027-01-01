@@ -96,7 +96,6 @@ uniform bool uHdr;
 uniform isampler2D uShortY;
 uniform isampler2D uShortUV;
 uniform sampler2D uGrid;
-uniform float uK;
 uniform float uPress;
 uniform float uLift;
 layout(location = 0) out vec4 outColor;
@@ -149,29 +148,35 @@ float grid(ivec2 a, ivec2 b, vec2 f, ivec2 o) {
         mix(texelFetch(uGrid, ivec2(a.x, b.y) + o, 0).r, texelFetch(uGrid, b + o, 0).r, f.x), f.y);
 }
 
-vec3 hdr(ivec2 p, float brightest, vec3 c) {
-    float t = smooth_(0.80, 0.96, brightest);
-    int sy = texelFetch(uShortY, p, 0).r;
-    if (t > 0.0 && sy != -32768) {
-        vec3 s = light(colour(uShortUV, p, float(sy))) * uK;
-        t *= smooth_(0.55, 0.85, top(s) / max(top(c), 1.0 / 4096.0));
-        c += (s - c) * t;
-    }
-    float x = log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0 / 4096.0));
-    // one plain texture: a on the left, b on the right
-    ivec2 half_ = ivec2(textureSize(uGrid, 0).x / 2, 0);
-    ivec2 last = ivec2(half_.x, textureSize(uGrid, 0).y) - 1;
+vec3 hdr(ivec2 p, vec3 was, vec3 c) {
+    // one plain texture with six pictures side by side: a, b, the exposure ratio, and the light around in red, green and blue
+    ivec2 part = ivec2(textureSize(uGrid, 0).x / 6, 0);
+    ivec2 last = ivec2(part.x, textureSize(uGrid, 0).y) - 1;
     vec2 g = clamp((vec2(p) + 0.5) / 8.0 - 0.5, vec2(0.0), vec2(last));
     ivec2 g0 = ivec2(g);
     ivec2 g1 = min(g0 + 1, last);
     vec2 f = g - vec2(g0);
-    float b = grid(g0, g1, f, ivec2(0)) * x + grid(g0, g1, f, half_);
+    vec3 t = vec3(smooth_(0.80, 0.96, was.r), smooth_(0.80, 0.96, was.g), smooth_(0.80, 0.96, was.b));
+    int sy = texelFetch(uShortY, p, 0).r;
+    if (top(t) > 0.0 && sy != -32768) {
+        vec3 s = light(colour(uShortUV, p, float(sy))) * exp2(grid(g0, g1, f, 2 * part));
+        float sure = smooth_(0.4, 0.65, top(s) / max(top(c), 1.0 / 4096.0));
+        // the colours that aren't burnt out say exactly how the two pictures relate here
+        float rest = 0.1 * top(s) + 1.0 / 4096.0;
+        s *= clamp((dot(1.0 - t, c) + rest) / (dot(1.0 - t, s) + rest), 0.6, 1.6);
+        vec3 around = vec3(grid(g0, g1, f, 3 * part), grid(g0, g1, f, 4 * part), grid(g0, g1, f, 5 * part));
+        c += (s * sure + max(around, c) * (1.0 - sure) - c) * t;
+    }
+    float x = log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0 / 4096.0));
+    float b = grid(g0, g1, f, ivec2(0)) * x + grid(g0, g1, f, part);
     c *= exp2(tone(b) - b);
     float m = top(c);
     if (m > 0.8) {
         float soft = 0.8 + 0.2 * (1.0 - exp(-(m - 0.8) / 0.2));
+        float second = c.r + c.g + c.b - m - min(c.r, min(c.g, c.b));
+        float fade = 0.25 * (1.0 - soft / m) * smooth_(0.3, 0.8, second / m);
         c *= soft / m;
-        c += (soft - c) * 0.25 * (1.0 - soft / m);
+        c += (soft - c) * fade;
     }
     return screen(c);
 }
@@ -181,9 +186,9 @@ void main() {
     int y0 = texelFetch(uY, p, 0).r;
     vec3 c = colour(uUV, p, sharpened(p, y0));
     if (uHdr || uToe > 0.0) {
-        float brightest = top(c) / WHITE;
+        vec3 was = c / WHITE;
         c = light(c) + uMissing[bin(y0)];
-        c = uHdr ? hdr(p, brightest, c) : screen(c);
+        c = uHdr ? hdr(p, was, c) : screen(c);
     }
     vec3 o = clamp(floor(c / 16.0 + 0.5), 0.0, 255.0) / 255.0;
     // read back as little-endian ARGB, which is what Bitmap.setPixels takes

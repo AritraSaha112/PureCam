@@ -56,14 +56,12 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import io.github.purecam.astro.AstroState
-import io.github.purecam.astro.Calibrate
 import io.github.purecam.astro.Dark
 import io.github.purecam.astro.FrameKind
-import io.github.purecam.astro.SkyMap
+import io.github.purecam.astro.FrameRows
+import io.github.purecam.astro.Run
 import io.github.purecam.astro.Stack
 import io.github.purecam.astro.StarField
-import io.github.purecam.astro.StarFinder
-import io.github.purecam.astro.Tracker
 import io.github.purecam.astro.formatSeconds
 import io.github.purecam.astro.formatSpan
 import kotlinx.coroutines.CoroutineScope
@@ -86,7 +84,10 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.io.FileDescriptor
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1408,10 +1409,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             val reader = rawReader ?: error("this lens gives no RAW frames")
             val caps = capsOf(l)
             rotation = sensorRotation(l)
-            if (keep) {
-                val need = total * reader.width.toLong() * reader.height * 2
+            run {
+                // RAW files to keep, or else just the batch that waits to be stacked
+                val need = (if (keep) total else min(total, ASTRO_BATCH)) * reader.width.toLong() * reader.height * 2
                 val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
-                if (free < need + 500_000_000L) error("RAW files need ${need / 1_000_000_000 + 1} GB, but only ${free / 1_000_000_000} GB are free")
+                if (free < need + 500_000_000L) error("This run needs ${need / 1_000_000_000 + 1} GB, but only ${free / 1_000_000_000} GB are free")
             }
             val iso = (if (kind == FrameKind.FLAT) lastIso else astro.iso).coerceIn(caps.isoRange)
             val exposure = when (kind) {
@@ -1421,6 +1423,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 else -> asked
             }
             val work = AstroWork(l, reader.width, reader.height, kind, test, exposure, iso, rotation)
+            work.clear()
             worker = async(Dispatchers.Default) {
                 for (shot in shots) {
                     try {
@@ -1491,7 +1494,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }
         val work = worker.await()
         main.post { astro.note = "Finishing" }
-        val outcome = withContext(Dispatchers.Default) { work.finish() }
+        val outcome = withContext(Dispatchers.Default) { try { work.finish() } finally { work.clear() } }
         outcome.bitmap?.let { b ->
             val jpeg = withContext(Dispatchers.Default) {
                 val m = Matrix().apply { postRotate(rotation.toFloat()) }
@@ -1519,7 +1522,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
 
     private class Outcome(val bitmap: Bitmap?, val text: String, val report: String)
 
-    /** Does the counting, aligning and stacking of one run, one frame at a time. */
+    /** Does the counting, aligning and stacking of one run, [ASTRO_BATCH] frames at a time. */
     private inner class AstroWork(
         private val l: Lens, private val w: Int, private val h: Int, private val kind: FrameKind, private val test: Boolean,
         @Volatile var exposure: Long, private val iso: Int, private val rotation: Int,
@@ -1528,14 +1531,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         private var dark: Dark? = null
         private var darkSum: IntArray? = null
         private var darkCount = 0
-        private var first: StarField? = null
-        private var tracker: Tracker? = null
-        private var stack: Stack? = null
+        private var run: Run? = null
         private var seen = 0
-        private var cloudy = 0
-        private var shaken = 0
-        private var lost = 0
-        private var lastDrawn = 0L
+        private val waiting = ArrayList<Int>()
+        private var black = FloatArray(4)
+        private var white = 1023f
         private var slowest = 0L
         private val step = if (Runtime.getRuntime().maxMemory() >= 440_000_000L && w.toLong() * h <= 13_000_000L) 1 else 2
 
@@ -1552,7 +1552,6 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         fun take(img: Image, res: TotalCaptureResult, index: Int) {
             val colour = colour ?: return
             if (kind == FrameKind.BIAS || kind == FrameKind.FLAT) return
-            val t0 = SystemClock.elapsedRealtime()
             val raw = samples(img)
             if (kind == FrameKind.DARK) {
                 val sum = darkSum ?: IntArray(w * h).also { darkSum = it }
@@ -1562,50 +1561,91 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 return
             }
             if (seen++ == 0 && !test) dark = readDark()
-            val black = RawSource.black(l.chars, res)
-            val white = RawSource.white(l.chars, res)
-            val m = Calibrate.run(raw, w, h, colour, black, white, dark)
-            val field = StarFinder.find(m)
-            main.post { astro.stars = field.stars.size; astro.starWidth = field.width }
-            val ref = first
-            val map: SkyMap
-            if (ref == null) {
-                if (field.stars.size < 8 && !test) { lost++; say("No stars yet: check the focus, the lens cap and the clouds"); return }
-                first = field
-                tracker = Tracker(field, w, h)
-                stack = Stack(w, h, step, colour)
-                map = SkyMap.none(w, h)
-            } else {
-                if (field.stars.size < ref.stars.size * 0.35f) { cloudy++; say("Frame ${index + 1} left out: clouds"); return }
-                if (field.width > ref.width * 1.6f + 0.5f) { shaken++; say("Frame ${index + 1} left out: blurred"); return }
-                map = tracker!!.follow(field, index)?.map ?: run { lost++; say("Frame ${index + 1} left out: stars don't match"); return }
+            black = RawSource.black(l.chars, res)
+            white = RawSource.white(l.chars, res)
+            if (test) { stackBatch(intArrayOf(index), colour, FrameRows { _, y0, rows, out -> System.arraycopy(raw, y0 * w, out, 0, rows * w) }); return }
+            // frames wait in the cache until there are enough to tell the sensor's own marks from the stars
+            store(waiting.size, raw)
+            waiting += index
+            if (waiting.size == ASTRO_BATCH) stackWaiting()
+            else {
+                val n = waiting.size
+                val text = when {
+                    run == null -> "The first picture appears after $ASTRO_BATCH frames"
+                    run?.stack == null -> "No stars yet: check the focus, the lens cap and the clouds"
+                    else -> "$n of $ASTRO_BATCH frames for the next step"
+                }
+                main.post { astro.note = text }
             }
-            val s = stack!!
-            s.add(m, map, field.noise / 2)
-            slowest = max(slowest, SystemClock.elapsedRealtime() - t0)
-            val n = s.frames
-            val showNow = n <= 3 || SystemClock.elapsedRealtime() - lastDrawn > 4_000
-            val picture = if (showNow) draw(s, first!!, max(1, s.outW / 1000)) else null
-            val near = if (test) closeUp(s, field) else null
-            if (showNow) lastDrawn = SystemClock.elapsedRealtime()
+        }
+
+        private fun slot(k: Int) = File(app.cacheDir, "astro_$k.raw")
+
+        /** Nothing may stay behind in the cache, however a run ends. */
+        fun clear() { for (k in 0 until ASTRO_BATCH) slot(k).delete() }
+
+        private fun store(k: Int, raw: ShortArray) {
+            FileOutputStream(slot(k)).channel.use { c ->
+                val b = ByteBuffer.allocateDirect(w * 256 * 2).order(ByteOrder.nativeOrder())
+                var y = 0
+                while (y < h) {
+                    val n = min(256, h - y) * w
+                    b.clear()
+                    b.asShortBuffer().put(raw, y * w, n)
+                    b.limit(n * 2)
+                    while (b.hasRemaining()) c.write(b)
+                    y += 256
+                }
+            }
+        }
+
+        private fun stackWaiting() {
+            val colour = colour ?: return
+            if (waiting.isEmpty()) return
+            val index = waiting.toIntArray()
+            waiting.clear()
+            main.post { astro.note = "Stacking ${index.size} frames" }
+            val files = index.indices.map { FileInputStream(slot(it)).channel }
+            try {
+                stackBatch(index, colour, FrameRows { k, y0, rows, out ->
+                    val b = ByteBuffer.allocate(rows * w * 2).order(ByteOrder.nativeOrder())
+                    var at = y0 * w * 2L
+                    while (b.hasRemaining()) { val n = files[k].read(b, at); if (n < 0) error("a stored frame is incomplete"); at += n }
+                    b.flip()
+                    b.asShortBuffer().get(out, 0, rows * w)
+                })
+            } finally {
+                files.forEach { it.close() }
+                index.indices.forEach { slot(it).delete() }
+            }
+        }
+
+        private fun stackBatch(index: IntArray, colour: IntArray, from: FrameRows) {
+            val t0 = SystemClock.elapsedRealtime()
+            val r = run ?: Run(w, h, step, colour).also { run = it }
+            r.batch(index, from, black, white, dark, index.size * exposure / 1e9f, always = test)
+            slowest = max(slowest, (SystemClock.elapsedRealtime() - t0) / index.size)
+            val s = r.stack
+            val f = r.best
+            val picture = if (s != null && f != null) draw(s, f, max(1, s.outW / 1000)) else null
+            val near = if (test && s != null && f != null) closeUp(s, f) else null
             main.post {
-                astro.stacked = n
+                astro.skipped = r.skipped
+                astro.stars = f?.stars?.size ?: 0
+                astro.starWidth = f?.width ?: 0f
+                astro.stacked = s?.frames ?: 0
                 if (picture != null) astro.picture = picture
                 if (near != null) astro.closeUp = near
-                astro.note = ""
+                astro.note = if (s == null) "No stars yet: check the focus, the lens cap and the clouds" else ""
             }
         }
 
         /** Too little memory to stack: the RAW files go on being saved. */
         fun giveUp() {
-            stack = null; darkSum = null; tracker = null; dark = null
+            run = null; darkSum = null; dark = null
             colour = null
-            say("Not enough memory to stack here. Saving RAW files only.")
-        }
-
-        private fun say(text: String) {
-            val n = cloudy + shaken + lost
-            main.post { astro.skipped = n; astro.note = text }
+            waiting.clear()
+            main.post { astro.note = "Not enough memory to stack here. Saving RAW files only." }
         }
 
         private fun bitmap(d: Stack.Developed): Bitmap {
@@ -1651,6 +1691,11 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         }.getOrDefault(false)
 
         fun finish(): Outcome {
+            try { stackWaiting() } catch (e: OutOfMemoryError) { giveUp() }
+            val r = run
+            val cloudy = r?.cloudy ?: 0
+            val shaken = r?.shaken ?: 0
+            val lost = r?.lost ?: 0
             val left = listOfNotNull(
                 "$cloudy cloudy".takeIf { cloudy > 0 }, "$shaken blurred".takeIf { shaken > 0 }, "$lost without matching stars".takeIf { lost > 0 },
             ).joinToString(", ")
@@ -1661,16 +1706,16 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
                 return Outcome(null, if (ok) "$darkCount darks saved. They are used for every run at ${formatSeconds(exposure / 1e9f)} and ISO $iso." else "The darks could not be saved", "$base, dark frame saved: $ok")
             }
             if (kind != FrameKind.LIGHT) return Outcome(null, "${astro.taken} ${kind.label.lowercase()} saved", base)
-            val s = stack ?: return Outcome(null, if (astro.taken == 0) "Nothing taken" else "No stars found, so nothing was stacked", "$base, no stars")
+            val s = r?.stack ?: return Outcome(null, if (astro.taken == 0) "Nothing taken" else "No stars found, so nothing was stacked", "$base, no stars")
             val details = String.format(
-                Locale.US, "%s, %d stacked at 1/%d size, %s left out, %d stars, star width %.1f px, darks %s, %.3f%% of light rejected, slowest frame %d ms",
-                base, s.frames, s.step, left.ifEmpty { "none" }, first!!.stars.size, first!!.width, if (dark != null) "used" else "none", s.rejected * 100, slowest,
+                Locale.US, "%s, %d stacked at 1/%d size, %s left out, %d stars, star width %.1f px, darks %s, %.3f%% of light rejected, frame %d is the reference, %d warm pixels corrected, %d ms per frame",
+                base, s.frames, s.step, left.ifEmpty { "none" }, r.best!!.stars.size, r.best!!.width, if (dark != null) "used" else "none", s.rejected * 100, r.reference + 1, r.warmPixels, slowest,
             )
             if (test) {
-                val f = first!!
+                val f = r.best!!
                 return Outcome(null, if (f.stars.isEmpty()) "No stars found. Check the focus and that the lens is free." else String.format(Locale.US, "%d stars, %.1f pixels wide. Smaller is sharper.", f.stars.size, f.width), details)
             }
-            return Outcome(bitmap(s.develop(first!!.stars)), "${s.frames} frames stacked, ${formatSpan(s.frames * exposure / 1e9f)} of light" + if (left.isEmpty()) "" else ". Left out: $left", details)
+            return Outcome(bitmap(s.develop(r.best!!.stars)), "${s.frames} frames stacked, ${formatSpan(s.frames * exposure / 1e9f)} of light" + if (left.isEmpty()) "" else ". Left out: $left", details)
         }
     }
 
@@ -1767,6 +1812,7 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
             // a small part is quick to merge, and enlarged noise shows more
             else -> BurstPhoto.frameCount(exposure.iso, exposure.ns) + if (ownZoom >= 1.9f && exposure.ns <= 20_000_000L) 4 else 0
         }
+        // what the phone really did with the darker frames is measured later, see [Hdr]
         val dark = if (ui.hdr && count > 1 && ui.mode != Mode.PRO && caps.manualSensor && BurstPhoto.enoughMemory(reader.width, reader.height, highlights = true)) {
             ShotPlan.dark(exposure, caps.isoRange, caps.expRange)
         } else null
@@ -2402,6 +2448,8 @@ class CameraEngine(private val app: Context, lensSource: (CameraManager) -> Lens
         const val MAX_RAW = 6
         /** RAW frames of an Astro run that may wait to be stacked. */
         const val ASTRO_IMAGES = 4
+        /** Frames stacked in one go, see [Run]. */
+        const val ASTRO_BATCH = 10
         /**
          * Photos are not made from RAW frames. On the S21 FE the colour matrix and vignetting map that come with
          * them are not usable, which gave washed-out photos with dark corners, and [RawDeveloper.compare] only
