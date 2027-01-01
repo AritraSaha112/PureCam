@@ -27,6 +27,15 @@ object StarFinder {
     private const val BLOCK = 64
     private const val MOST = 400
 
+    /** Spread of a single pixel, from differences between neighbours of one colour. */
+    fun noise(m: Mosaic): Float {
+        val v = IntArray(4096) { k ->
+            val p = (k * 7919L * 29 % (m.w * (m.h - 2L))).toInt()
+            abs(m.px[p] - m.px[p + 2 * m.w])
+        }.also { it.sort() }
+        return max(2f, v[2048] * 1.05f)
+    }
+
     fun find(m: Mosaic): StarField {
         val w = m.w / 2
         val h = m.h / 2

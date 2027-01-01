@@ -22,7 +22,7 @@ On by default (Settings › Clean photos). Hold still while the ring round the s
 
 1. **Burst.** 6 to 8 normal frames (up to 15 in Night), then two frames three stops darker.
 2. **Merge.** Frames are aligned tile by tile and averaged, which cuts random grain by up to √N without smearing detail. Areas that moved use a single frame, so there are no ghosts.
-3. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. If the phone brightened the darker frames by itself, their light can't be compared with the normal ones, and they are left out. Needs a lens with manual exposure; can be switched off. Not used in Pro.
+3. **HDR.** Where the picture is burnt out, the darker frames supply the detail, and local tone mapping fits it on the screen. If nothing is burnt out, HDR changes nothing. Phones brighten such frames by themselves, unevenly, and lamps pulse with the mains, so the brightness is matched block by block. Frames that show something else are left out. Needs a lens with manual exposure; can be switched off. Not used in Pro.
 4. **Finish on the graphics chip.** Clean-up, light sharpening, tone and colour run in OpenGL ES 3 shaders. If the driver fails or draws nonsense, the processor does the same arithmetic instead.
 
 **Digital zoom** is done by PureCam: it reads the whole sensor, merges only the zoomed part at the sensor's own size (4 frames more from 2×) and enlarges the finished picture up to 3×. Letting the phone enlarge each frame first turns noise into blotches.
@@ -54,7 +54,7 @@ For the phone on a tripod under a dark sky.
 - **Tonight's sky** lists what can be recorded from where you are: 371 nebulae, galaxies and star clusters from [OpenNGC](https://github.com/mattiaverga/OpenNGC) (CC BY-SA 4.0), with height, direction and best time, darkness and Moon. Positions are computed on the phone and refresh every 30 seconds. The rating compares each object's light with the glow of the sky for this lens; it is an estimate and knows nothing about clouds. The position you give it is stored on the phone and not sent anywhere. (The app does have internet permission: Google's ML Kit, used for Portrait, brings it along. PureCam's own code makes no connections.)
 - **Finder**: pick a target and the viewfinder shows which way to turn. Compasses in phones are often off by 5 to 10 degrees.
 - **Runs** of 5 to 1000 RAW frames up to 30 s: lights, darks, bias and flats, in `DCIM/PureCam/Astro/<date>_<target>/`, ready for Siril or DeepSkyStacker.
-- **Stacking on the phone** as frames arrive: hot pixels and darks, sky glow removed from each frame, stars matched (the sky turns, lenses bend lines, tripods get bumped), satellites left out, cloudy and blurred frames skipped, then a stretch that shows faint light.
+- **Stacking on the phone** in batches of 10, while the next ones are exposed. Ten frames together show what one can't: how the lens darkens towards the corners in each colour, the sky's glow, and warm pixels. All three are taken out. The best frame of the first batch sets the scale, stars are matched (the sky turns, lenses bend lines, tripods get bumped), satellites and cloudy or blurred frames are left out, and a stretch shows the faint light.
 - **Test** takes one frame and shows the star width, for focusing.
 
 Samsung tells apps that only short exposures are possible. PureCam asks for the long one anyway and reports what the sensor really did.
