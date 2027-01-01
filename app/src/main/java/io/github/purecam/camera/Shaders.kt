@@ -149,8 +149,8 @@ float grid(ivec2 a, ivec2 b, vec2 f, ivec2 o) {
 }
 
 vec3 hdr(ivec2 p, vec3 was, vec3 c) {
-    // one plain texture with three pictures side by side: a, b and the exposure ratio
-    ivec2 part = ivec2(textureSize(uGrid, 0).x / 3, 0);
+    // one plain texture with six pictures side by side: a, b, the exposure ratio, and the light around in red, green and blue
+    ivec2 part = ivec2(textureSize(uGrid, 0).x / 6, 0);
     ivec2 last = ivec2(part.x, textureSize(uGrid, 0).y) - 1;
     vec2 g = clamp((vec2(p) + 0.5) / 8.0 - 0.5, vec2(0.0), vec2(last));
     ivec2 g0 = ivec2(g);
@@ -164,7 +164,8 @@ vec3 hdr(ivec2 p, vec3 was, vec3 c) {
         // the colours that aren't burnt out say exactly how the two pictures relate here
         float rest = 0.1 * top(s) + 1.0 / 4096.0;
         s *= clamp((dot(1.0 - t, c) + rest) / (dot(1.0 - t, s) + rest), 0.6, 1.6);
-        c += (s - c) * sure * t;
+        vec3 around = vec3(grid(g0, g1, f, 3 * part), grid(g0, g1, f, 4 * part), grid(g0, g1, f, 5 * part));
+        c += (s * sure + max(around, c) * (1.0 - sure) - c) * t;
     }
     float x = log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1.0 / 4096.0));
     float b = grid(g0, g1, f, ivec2(0)) * x + grid(g0, g1, f, part);

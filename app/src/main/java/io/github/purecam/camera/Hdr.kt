@@ -19,9 +19,11 @@ import kotlin.math.roundToInt
  *   Fitting the *local* brightness and keeping what differs from it is what keeps detail and avoids halos.
  * @param range how many stops brighter than white the scene goes
  * @param ratio like [k], but for each block and as log2: phones brighten dark pictures unevenly, and lamps pulse
+ * @param fill for each block the restored red, green and blue light around it (three pictures in a row), for spots where the
+ *   darker frames show something else, such as a leaf that has moved
  */
 class Hdr private constructor(
-    val short: Merged, val k: Float, val ratio: FloatArray, val a: FloatArray, val b: FloatArray, val gw: Int, val gh: Int, val range: Float,
+    val short: Merged, val k: Float, val ratio: FloatArray, val fill: FloatArray, val a: FloatArray, val b: FloatArray, val gw: Int, val gh: Int, val range: Float,
 ) {
     /** 0..1: how strongly highlights are pressed together. */
     val press = (range / 2.5f).coerceIn(0f, 1f)
@@ -94,6 +96,8 @@ class Hdr private constructor(
             if (match.agree < 0.6f) { why = "dark frames match only ${(match.agree * 100).toInt()}%"; return null }
             why = null
 
+            val fill = surroundings(base, short, field, gw, gh)
+
             // Local brightness, on a coarse grid
             val x = FloatArray(gw * gh)
             val recovered = Rows.map(gh) { from, to ->
@@ -102,9 +106,10 @@ class Hdr private constructor(
                     var sum = 0f
                     var n = 0
                     var used = 0f
-                    val here = 2f.pow(field[gj * gw + gi])
+                    val g = gj * gw + gi
+                    val here = 2f.pow(field[g])
                     for (cj in gj * CELL / 2 until min(base.ch, (gj + 1) * CELL / 2)) for (ci in gi * CELL / 2 until min(base.cw, (gi + 1) * CELL / 2)) {
-                        val light = blend(base, short, here, ci, cj)
+                        val light = blend(base, short, here, fill, g, ci, cj)
                         sum += ln(max(light, FLOOR))
                         if (light > 1.05f) used++
                         n++
@@ -129,7 +134,7 @@ class Hdr private constructor(
                 a[i] = v / (v + 0.3f)
                 b[i] = mean[i] * (1 - a[i])
             }
-            return Hdr(short, k, field, box(a, gw, gh, r), box(b, gw, gh, r), gw, gh, range)
+            return Hdr(short, k, field, fill, box(a, gw, gh, r), box(b, gw, gh, r), gw, gh, range)
         }
 
         private val LN2 = ln(2f)
@@ -144,7 +149,7 @@ class Hdr private constructor(
         }
 
         /** Luminance of one cell with its highlights restored; 1 = white of the normal frames. */
-        private fun blend(m: Merged, s: Merged, k: Float, ci: Int, cj: Int): Float {
+        private fun blend(m: Merged, s: Merged, k: Float, fill: FloatArray, at: Int, ci: Int, cj: Int): Float {
             val c = cj * m.cw + ci
             val p = 2 * cj * m.w + 2 * ci
             val y = m.y[p].toFloat()
@@ -171,7 +176,47 @@ class Hdr private constructor(
             val tg = trust(g / Curve.WHITE)
             val tb = trust(b / Curve.WHITE)
             val f = fit(lr, lg, lb, sr, sg, sb, tr, tg, tb)
-            return lum + sure * (0.2126f * (sr * f - lr) * tr + 0.7152f * (sg * f - lg) * tg + 0.0722f * (sb * f - lb) * tb)
+            val n = fill.size / 3
+            fun put(s: Float, was: Float, c: Int) = s * f * sure + max(fill[c * n + at], was) * (1 - sure) - was
+            return lum + 0.2126f * put(sr, lr, 0) * tr + 0.7152f * put(sg, lg, 1) * tg + 0.0722f * put(sb, lb, 2) * tb
+        }
+
+        /** Mean restored light in and around each block, from the places where both pictures agree; white if there are none near. */
+        private fun surroundings(m: Merged, s: Merged, field: FloatArray, gw: Int, gh: Int): FloatArray {
+            val n = gw * gh
+            val sum = Array(3) { FloatArray(n) }
+            val count = FloatArray(n)
+            Rows.run(gh) { from, to ->
+                val c = FloatArray(3)
+                for (gj in from until to) for (gi in 0 until gw) {
+                    val g = gj * gw + gi
+                    val k = 2f.pow(field[g])
+                    for (cj in gj * CELL / 2 until min(m.ch, (gj + 1) * CELL / 2)) for (ci in gi * CELL / 2 until min(m.cw, (gi + 1) * CELL / 2)) {
+                        if (top(m, ci, cj) < 0.96f * Curve.WHITE) continue
+                        val y = s.y[2 * cj * m.w + 2 * ci].toFloat()
+                        val u = s.u[cj * m.cw + ci] - 128f * FP
+                        val v = s.v[cj * m.cw + ci] - 128f * FP
+                        c[0] = s.curve.light(y + 1.402f * v) * k
+                        c[1] = s.curve.light(y - 0.344136f * u - 0.714136f * v) * k
+                        c[2] = s.curve.light(y + 1.772f * u) * k
+                        if (max(c[0], max(c[1], c[2])) < 0.85f) continue
+                        for (q in 0..2) sum[q][g] += c[q]
+                        count[g]++
+                    }
+                }
+            }
+            val out = FloatArray(3 * n) { 1f }
+            // from wide to narrow, as in [spread]
+            var r = max(8, gw / 12)
+            while (r >= 1) {
+                val near = box(count, gw, gh, r)
+                for (q in 0..2) {
+                    val light = box(sum[q], gw, gh, r)
+                    for (g in 0 until n) if (near[g] > 0.01f) { val sure = min(1f, near[g] / 2f); out[q * n + g] += (light[g] / near[g] - out[q * n + g]) * sure }
+                }
+                r /= 2
+            }
+            return out
         }
 
         /**
@@ -245,13 +290,9 @@ class Hdr private constructor(
                     val t = (j / half) * cols + i / half
                     val c = j * d.cw + i
                     val p = 2 * j * w + 2 * i
-                    val sx = 2 * i + mx[t]
-                    val sy = 2 * j + my[t]
-                    if (sx < 0 || sy < 0 || sx + 1 >= w || sy + 1 >= d.h) {
-                        y[p] = Merged.NONE; y[p + 1] = Merged.NONE; y[p + w] = Merged.NONE; y[p + w + 1] = Merged.NONE
-                        u[c] = (128 * FP).toShort(); v[c] = u[c]; n[c] = 1f
-                        continue
-                    }
+                    // beyond the edge its last pixels go on: better than a strip without highlights
+                    val sx = (2 * i + mx[t]).coerceIn(0, w - 2)
+                    val sy = (2 * j + my[t]).coerceIn(0, d.h - 2)
                     val q = sy * w + sx
                     y[p] = d.y[q]; y[p + 1] = d.y[q + 1]; y[p + w] = d.y[q + w]; y[p + w + 1] = d.y[q + w + 1]
                     val cq = min((sy + 1) shr 1, d.ch - 1) * d.cw + min((sx + 1) shr 1, d.cw - 1)
@@ -302,17 +343,24 @@ class Hdr private constructor(
             val middle = known.map { q[it] }.sorted()[known.size / 2]
             // single blocks with a moving edge in them are far off: pull them in before they spread
             for (i in known) q[i] = q[i].coerceIn(middle - 2f, middle + 2f)
-            val even = spread(q, weight, gw, gh, middle)
+            // Where something moved, a block compares two different things. Such blocks differ from those around them, while
+            // what the phone or a lamp does changes gently. They lose their say, round by round, so they don't cast shadows.
+            val said = weight.copyOf()
+            var even = spread(q, weight, gw, gh, middle, max(gw, gh) / 12)
+            for (reach in floatArrayOf(0.6f, 0.4f, 0.25f, 0.2f)) {
+                for (i in known) { val e = (q[i] - even[i]) / reach; weight[i] = said[i] / (1 + e * e * e * e) }
+                even = spread(q, weight, gw, gh, middle, if (reach > 0.3f) max(gw, gh) / 24 else 2)
+            }
             val good = known.count { abs(q[it] - even[it]) < 0.35f }
             return Match(2f.pow(middle), even, good / known.size.toFloat())
         }
 
         /** Smooths [q] and fills its gaps from the nearest known places, the nearer the better. */
-        private fun spread(q: FloatArray, weight: FloatArray, w: Int, h: Int, middle: Float): FloatArray {
+        private fun spread(q: FloatArray, weight: FloatArray, w: Int, h: Int, middle: Float, finest: Int): FloatArray {
             var out = FloatArray(q.size) { middle }
             // from wide to narrow: each round overrules the one before where it has something to go by
             var r = max(w, h) / 3
-            while (r >= 2) {
+            while (r >= max(2, finest)) {
                 val sum = box(FloatArray(q.size) { q[it] * weight[it] }, w, h, r)
                 val n = box(weight, w, h, r)
                 val before = out

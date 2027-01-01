@@ -142,8 +142,9 @@ object GpuFinisher {
             val short = hdr?.let { Clean(it.short, f.luma) }
             if (hdr != null) Log.d(TAG, "dark frames cleaned")
             // every sampler needs a texture of its own kind, even when it isn't read
-            val grid = if (hdr != null) floats(GLES30.GL_R32F, 3 * hdr.gw, hdr.gh) { row, out ->
+            val grid = if (hdr != null) floats(GLES30.GL_R32F, 6 * hdr.gw, hdr.gh) { row, out ->
                 out.put(hdr.a, row * hdr.gw, hdr.gw); out.put(hdr.b, row * hdr.gw, hdr.gw); out.put(hdr.ratio, row * hdr.gw, hdr.gw)
+                for (c in 0..2) out.put(hdr.fill, (c * hdr.gh + row) * hdr.gw, hdr.gw)
             } else base.rootN
             val out = empty(GLES30.GL_RGBA8, w, h)
             draw(

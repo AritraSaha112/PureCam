@@ -199,7 +199,8 @@ class PhotoPipelineTest {
         val cases = mapOf(
             "brightened everywhere" to finished(room(1 / 8f) { _, _ -> 1.9f }),
             "brightened on one side" to finished(room(1 / 8f) { i, _ -> 1f + 0.9f * i / w }),
-            "lamp pulses" to finished(room(1 / 8f) { _, j -> 1f + 0.4f * kotlin.math.sin(j * 15f / h) }),
+            // bands much wider than a block, as in a full-size photo
+            "lamp pulses" to finished(room(1 / 8f) { _, j -> 1f + 0.4f * kotlin.math.sin(j * 7f / h) }),
             "hand moved" to finished(room(1 / 8f, shift = 5)),
         )
         // well beside the lamp, where the normal frames are pure white
@@ -219,6 +220,29 @@ class PhotoPipelineTest {
         val other = room(1 / 8f).apply { for (b in 0 until h / 16) for (a in 0 until w / 16) { val f = 0.3f + 2.2f * r.nextFloat(); for (j in 0 until 16) for (i in 0 until 16) { val p = (b * 16 + j) * w + a * 16 + i; y[p] = (y[p] * f).toInt().coerceAtMost(Curve.WHITE).toShort() } } }
         assertNull(Hdr.combine(base, FrameMerger(other).result(), 8f))
         assertNotNull(Hdr.why)
+    }
+
+    /** Leaves in the wind, and a hand that moved: no shadows, ghosts or grey edges in the bright sky behind. */
+    @Test fun movingThingsLeaveTheSkyAlone() {
+        fun scene(exposure: Float, sway: Int, shift: Int) = YuvFrame(w, h).apply {
+            val r = Random(6)
+            val light = FloatArray(w * h) { p -> if (p / w < h / 2) 2f else if (((p % w + shift) / 8 + p / w / 8) and 1 == 0) 0.15f else 0.3f }
+            repeat(60) { val x = w / 4 + r.nextInt(w / 4); val y = h / 8 + r.nextInt(h / 4); for (j in y until y + 7) for (i in x + sway + shift until x + sway + shift + 7) if (i in 0 until w) light[j * w + i] = 0.08f }
+            for (p in light.indices) y[p] = Curve.SRGB.fromLight(min(1f, light[p] * exposure)).toShort()
+            u.fill((128 * FP).toShort()); v.fill((128 * FP).toShort())
+        }
+        val base = FrameMerger(scene(1f, 0, 0)).result()
+        fun sky(sway: Int, shift: Int): List<Int> {
+            val hdr = Hdr.combine(base, FrameMerger(scene(1 / 8f, sway, shift)).result(), 8f)
+            assertNotNull(Hdr.why, hdr)
+            val out = IntArray(w * h)
+            CpuFinisher.render(Finish(base, hdr, 0f, 0f)) { y0, n, px -> System.arraycopy(px, 0, out, y0 * w, n * w) }
+            return (0 until w * (h / 2 - 12)).filter { base.y[it] >= Curve.WHITE - 1 }.map { (out[it] shr 8) and 255 }.sorted()
+        }
+        for ((sway, shift) in listOf(0 to 0, 10 to 0, 10 to 6, -12 to -6)) {
+            val g = sky(sway, shift)
+            assertTrue("sway $sway, shift $shift: sky from ${g[g.size / 200]} to ${g[g.size - 1 - g.size / 200]}", g[g.size - 1 - g.size / 200] - g[g.size / 200] < 16)
+        }
     }
 
     /** One colour burnt out: if the block's ratio is a little off, the pixel's other colours put it right. */

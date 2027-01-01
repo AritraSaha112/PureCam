@@ -97,8 +97,8 @@ object CpuFinisher {
         val y1 = min(y0 + 1, h.gh - 1)
         val fx = gx - x0
         val fy = gy - y0
-        fun at(g: FloatArray) = (g[y0 * h.gw + x0] * (1 - fx) + g[y0 * h.gw + x1] * fx) * (1 - fy) +
-            (g[y1 * h.gw + x0] * (1 - fx) + g[y1 * h.gw + x1] * fx) * fy
+        fun at(g: FloatArray, o: Int = 0) = (g[o + y0 * h.gw + x0] * (1 - fx) + g[o + y0 * h.gw + x1] * fx) * (1 - fy) +
+            (g[o + y1 * h.gw + x0] * (1 - fx) + g[o + y1 * h.gw + x1] * fx) * fy
         val t = Hdr.trust(max(was[0], max(was[1], was[2])) / Curve.WHITE)
         val short = h.short
         val sy = short.y[j * short.w + i]
@@ -111,9 +111,11 @@ object CpuFinisher {
             val tg = Hdr.trust(was[1] / Curve.WHITE)
             val tb = Hdr.trust(was[2] / Curve.WHITE)
             val fit = Hdr.fit(c[0], c[1], c[2], s[0], s[1], s[2], tr, tg, tb)
-            c[0] += (s[0] * fit - c[0]) * sure * tr
-            c[1] += (s[1] * fit - c[1]) * sure * tg
-            c[2] += (s[2] * fit - c[2]) * sure * tb
+            // where the darker frames show something else, the light around it stands in
+            val n = h.gw * h.gh
+            c[0] += (s[0] * fit * sure + max(at(h.fill, 0), c[0]) * (1 - sure) - c[0]) * tr
+            c[1] += (s[1] * fit * sure + max(at(h.fill, n), c[1]) * (1 - sure) - c[1]) * tg
+            c[2] += (s[2] * fit * sure + max(at(h.fill, 2 * n), c[2]) * (1 - sure) - c[2]) * tb
         }
         // local brightness at this pixel
         val x = ln(max(0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], 1f / 4096)) / 0.6931472f
