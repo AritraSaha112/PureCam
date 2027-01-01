@@ -160,7 +160,7 @@ vec3 hdr(ivec2 p, vec3 was, vec3 c) {
     int sy = texelFetch(uShortY, p, 0).r;
     if (top(t) > 0.0 && sy != -32768) {
         vec3 s = light(colour(uShortUV, p, float(sy))) * exp2(grid(g0, g1, f, 2 * part));
-        float sure = smooth_(0.4, 0.65, top(s) / max(top(c), 1.0 / 4096.0));
+        float sure = smooth_(0.5, 0.8, top(s) / max(top(c), 1.0 / 4096.0));
         // the colours that aren't burnt out say exactly how the two pictures relate here
         float rest = 0.1 * top(s) + 1.0 / 4096.0;
         s *= clamp((dot(1.0 - t, c) + rest) / (dot(1.0 - t, s) + rest), 0.6, 1.6);

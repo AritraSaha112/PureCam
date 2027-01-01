@@ -3,6 +3,7 @@ package io.github.purecam.camera
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -170,7 +171,7 @@ class Hdr private constructor(
             val sr = s.curve.light(sy + 1.402f * sv) * k
             val sg = s.curve.light(sy - 0.344136f * su - 0.714136f * sv) * k
             val sb = s.curve.light(sy + 1.772f * su) * k
-            val sure = smooth(0.4f, 0.65f, max(sr, max(sg, sb)) / max(lr, max(lg, max(lb, FLOOR))))
+            val sure = smooth(0.5f, 0.8f, max(sr, max(sg, sb)) / max(lr, max(lg, max(lb, FLOOR))))
             // only the colours that are burnt out: an orange cloth has lost its red, its green is still right
             val tr = trust(r / Curve.WHITE)
             val tg = trust(g / Curve.WHITE)
@@ -250,30 +251,59 @@ class Hdr private constructor(
                 // edges in both directions are needed; along a single straight edge a tile can slide
                 min(min(across, down), 20_000f)
             }
-            val out = Array(2) { IntArray(n) }
-            for (axis in 0..1) {
-                val w = weight.copyOf()
-                var c = DoubleArray(3)
-                repeat(12) { round ->
-                    val a = Array(3) { DoubleArray(4) }
-                    for (t in 0 until n) {
-                        val v = doubleArrayOf(1.0, (t % cols) / 10.0, (t / cols) / 10.0)
-                        for (r in 0..2) { a[r][3] += w[t] * v[r] * motion[axis][t]; for (q in 0..2) a[r][q] += w[t] * v[r] * v[q] }
-                    }
-                    val sum = a[0][0]
-                    if (sum <= 0.0) return motion
-                    for (r in 1..2) a[r][r] += 0.02 * sum
-                    for (i in 0..2) for (r in 0..2) if (r != i) { val f = a[r][i] / a[i][i]; for (k in i..3) a[r][k] -= f * a[i][k] }
-                    c = DoubleArray(3) { a[it][3] / a[it][it] }
-                    val reach = max(1.5, 12.0 / (1 + round))
-                    for (t in 0 until n) {
-                        val e = (motion[axis][t] - c[0] - c[1] * (t % cols) / 10.0 - c[2] * (t / cols) / 10.0) / reach
-                        w[t] = (weight[t] / (1 + e * e * e * e)).toFloat()
-                    }
-                }
-                for (t in 0 until n) out[axis][t] = (c[0] + c[1] * (t % cols) / 10.0 + c[2] * (t / cols) / 10.0).roundToInt()
+            // Between two frames a hand shifts and turns the picture a little; it can't shear it. Starting from the shift that most
+            // tiles agree on, and with the turn limited, things that moved by themselves can't tilt the whole frame.
+            val rows = n / cols
+            val cx = (cols - 1) / 2.0
+            val cy = (rows - 1) / 2.0
+            fun middle(v: IntArray): Double {
+                val order = v.indices.filter { weight[it] > 0f }.sortedBy { v[it] }
+                var rest = order.sumOf { weight[it].toDouble() } / 2
+                for (t in order) { rest -= weight[t]; if (rest <= 0) return v[t].toDouble() }
+                return 0.0
             }
-            return out
+            if (weight.all { it <= 0f }) return motion
+            var mx = middle(motion[0])
+            var my = middle(motion[1])
+            var turn = 0.0
+            var grow = 0.0
+            repeat(12) { round ->
+                val reach = max(1.5, 12.0 / (1 + round))
+                var sw = 0.0; var sx = 0.0; var sy = 0.0; var ax = 0.0; var ay = 0.0
+                val w = DoubleArray(n)
+                for (t in 0 until n) if (weight[t] > 0f) {
+                    val x = (t % cols - cx) * Align.TILE
+                    val y = (t / cols - cy) * Align.TILE
+                    val e = hypot(motion[0][t] - mx - grow * x + turn * y, motion[1][t] - my - turn * x - grow * y) / reach
+                    w[t] = weight[t] / (1 + e * e * e * e)
+                    sw += w[t]; sx += w[t] * x; sy += w[t] * y; ax += w[t] * motion[0][t]; ay += w[t] * motion[1][t]
+                }
+                if (sw <= 0.0) return@repeat
+                val x0 = sx / sw; val y0 = sy / sw; val a0 = ax / sw; val b0 = ay / sw
+                var size = 0.0; var t1 = 0.0; var g1 = 0.0
+                for (t in 0 until n) if (w[t] > 0.0) {
+                    val x = (t % cols - cx) * Align.TILE - x0
+                    val y = (t / cols - cy) * Align.TILE - y0
+                    val dx = motion[0][t] - a0
+                    val dy = motion[1][t] - b0
+                    size += w[t] * (x * x + y * y)
+                    t1 += w[t] * (x * dy - y * dx)
+                    g1 += w[t] * (x * dx + y * dy)
+                }
+                // pulled towards none where there is little to measure it by
+                size += sw * 100.0 * 100.0
+                turn = (t1 / size).coerceIn(-0.012, 0.012)
+                grow = (g1 / size).coerceIn(-0.004, 0.004)
+                mx = a0 - grow * x0 + turn * y0
+                my = b0 - turn * x0 - grow * y0
+            }
+            return Array(2) { axis ->
+                IntArray(n) { t ->
+                    val x = (t % cols - cx) * Align.TILE
+                    val y = (t / cols - cy) * Align.TILE
+                    (if (axis == 0) mx + grow * x - turn * y else my + turn * x + grow * y).roundToInt()
+                }
+            }
         }
 
         private fun move(d: Merged, motion: Array<IntArray>): Merged {
@@ -306,6 +336,15 @@ class Hdr private constructor(
         @Volatile var why: String? = null
             private set
 
+        private fun addColour(m: Merged, ci: Int, cj: Int, out: FloatArray) {
+            val y = m.y[2 * cj * m.w + 2 * ci].toFloat()
+            val u = m.u[cj * m.cw + ci] - 128f * FP
+            val v = m.v[cj * m.cw + ci] - 128f * FP
+            out[0] += m.curve.light(y + 1.402f * v)
+            out[1] += m.curve.light(y - 0.344136f * u - 0.714136f * v)
+            out[2] += m.curve.light(y + 1.772f * u)
+        }
+
         /** How the darker frames' brightness relates to that of the normal ones. */
         private class Match(val middle: Float, /** log2 of the ratio for each block */ val field: FloatArray, /** share of blocks that fit */ val agree: Float)
 
@@ -318,16 +357,27 @@ class Hdr private constructor(
             val q = FloatArray(gw * gh)
             val weight = FloatArray(gw * gh)
             Rows.run(m.h / CELL) { from, to ->
+                val qa = FloatArray(4)
+                val qb = FloatArray(4)
+                val ca = FloatArray(3)
+                val cb = FloatArray(3)
                 for (gj in from until to) for (gi in 0 until m.w / CELL) {
                     var a = 0f
                     var b = 0f
                     var ok = true
+                    qa.fill(0f); qb.fill(0f); ca.fill(0f); cb.fill(0f)
                     for (j in gj * CELL until (gj + 1) * CELL) for (i in gi * CELL until (gi + 1) * CELL) {
                         val p = j * m.w + i
                         // one burnt-out colour is enough to make a pixel darker than it should be
                         if (s.y[p] == Merged.NONE || (i and 1 == 0 && j and 1 == 0 && top(m, i / 2, j / 2) > 0.9f * Curve.WHITE)) ok = false
-                        a += m.curve.light(m.y[p].toFloat())
-                        b += s.curve.light(s.y[p].toFloat())
+                        val la = m.curve.light(m.y[p].toFloat())
+                        val lb = s.curve.light(s.y[p].toFloat())
+                        a += la
+                        b += lb
+                        val part = (i / (CELL / 2) and 1) + 2 * (j / (CELL / 2) and 1)
+                        qa[part] += la
+                        qb[part] += lb
+                        if (i and 1 == 0 && j and 1 == 0) { addColour(m, i / 2, j / 2, ca); addColour(s, i / 2, j / 2, cb) }
                     }
                     a /= CELL * CELL
                     b /= CELL * CELL
@@ -335,7 +385,17 @@ class Hdr private constructor(
                     if (!ok || a < 0.05f || b < 0.0008f) continue
                     q[gj * gw + gi] = ln(a / b) / LN2
                     // brighter blocks say more about what lies beyond white
-                    weight[gj * gw + gi] = 0.05f + smooth(0.05f, 0.5f, a)
+                    val say = 0.05f + smooth(0.05f, 0.5f, a)
+                    // A phone changes the brightness of a place, not its colour, and not one corner of a block against another.
+                    // If that differs, the block shows two different things.
+                    val sa = ca[0] + ca[1] + ca[2] + FLOOR
+                    val sb = cb[0] + cb[1] + cb[2] + FLOOR / 8
+                    val hue = (abs(ca[0] / sa - cb[0] / sb) + abs(ca[1] / sa - cb[1] / sb) + abs(ca[2] / sa - cb[2] / sb)) / 0.12f
+                    var lo = Float.MAX_VALUE
+                    var hi = 0f
+                    for (t in 0..3) { val f = qa[t] / max(qb[t], 1e-6f); lo = min(lo, f); hi = max(hi, f) }
+                    val torn = ln(hi / max(lo, 1e-6f)) / LN2 / 0.6f
+                    weight[gj * gw + gi] = say / ((1 + hue * hue * hue * hue) * (1 + torn * torn * torn * torn)) + 1e-5f
                 }
             }
             val known = q.indices.filter { weight[it] > 0f }

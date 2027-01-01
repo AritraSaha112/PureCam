@@ -106,7 +106,7 @@ object CpuFinisher {
             colour(short, i, j, sy.toFloat(), s)
             val ratio = exp(at(h.ratio) * 0.6931472f)
             for (k in 0..2) s[k] = light(s[k], short.curve) * ratio
-            val sure = Hdr.smooth(0.4f, 0.65f, max(s[0], max(s[1], s[2])) / max(c[0], max(c[1], max(c[2], 1f / 4096))))
+            val sure = Hdr.smooth(0.5f, 0.8f, max(s[0], max(s[1], s[2])) / max(c[0], max(c[1], max(c[2], 1f / 4096))))
             val tr = Hdr.trust(was[0] / Curve.WHITE)
             val tg = Hdr.trust(was[1] / Curve.WHITE)
             val tb = Hdr.trust(was[2] / Curve.WHITE)
